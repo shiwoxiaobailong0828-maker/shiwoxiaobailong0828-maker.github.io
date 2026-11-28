@@ -1,0 +1,3301 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>丰都鬼城 · 幽都夜游 3D 视错觉循环</title>
+<style>
+  html, body { margin: 0; background: #070b18; overflow: hidden; }
+  #frame { position: relative; width: 1920px; height: 1080px; overflow: hidden; }
+  canvas#gl { position: absolute; inset: 0; width: 1920px; height: 1080px; }
+</style>
+<div id="frame"><canvas id="gl" width="2880" height="1620"></canvas></div>
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js", "three/addons/": "./vendor/" } }</script>
+<script type="module">
+import * as THREE from "three";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+
+const defaultScale = navigator.webdriver ? 1 : (innerWidth < 900 ? 0.35 : 0.5);
+const SCALE = +(new URLSearchParams(location.search).get("scale") || defaultScale);
+const PW = Math.round(2880 * SCALE), PH = Math.round(1620 * SCALE), ASPECT = 16 / 9;
+const R = new THREE.WebGLRenderer({ canvas: document.getElementById("gl"), antialias: true, preserveDrawingBuffer: true });
+R.setPixelRatio(1);
+R.setSize(PW, PH, false);
+R.outputColorSpace = THREE.SRGBColorSpace;
+R.toneMapping = THREE.NoToneMapping;
+R.shadowMap.enabled = true;
+R.shadowMap.type = THREE.PCFShadowMap;
+
+const scene = new THREE.Scene();
+{
+  const c = document.createElement("canvas"); c.width = 16; c.height = 512;
+  const g = c.getContext("2d");
+  const gr = g.createLinearGradient(0, 0, 0, 512);
+  gr.addColorStop(0, "#080e22"); gr.addColorStop(1, "#182442");
+  g.fillStyle = gr; g.fillRect(0, 0, 16, 512);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  scene.background = t;
+}
+
+// ---------- kit ----------
+const ramp = new THREE.DataTexture(new Uint8Array([108, 114, 138, 255, 255, 255, 255, 255]), 2, 1, THREE.RGBAFormat);
+ramp.minFilter = ramp.magFilter = THREE.NearestFilter; ramp.needsUpdate = true;
+
+const matCache = {};
+const mat = (color, o = {}) => {
+  const { roughness, metalness, envMapIntensity, emissive, emissiveIntensity, ...rest } = o;
+  const k = color + JSON.stringify(Object.keys(rest).map((k2) => [k2, rest[k2]?.uuid || rest[k2]])) + (emissive || "") + (emissiveIntensity || "");
+  return matCache[k] ||= new THREE.MeshToonMaterial({ color, gradientMap: ramp, ...(emissive ? { emissive, emissiveIntensity } : {}), ...rest });
+};
+const T_ = (map, o = {}) => new THREE.MeshToonMaterial({ map, gradientMap: ramp, ...o });
+const rnd = (() => { let s = 61; return () => (s = (s * 16807) % 2147483647) / 2147483647; })();
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const smoothstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const camTrigger = (ms, t0, t1, ramp = 400) => smoothstep(t0, t0 + ramp, ms) * (1 - smoothstep(t1 - ramp, t1, ms));
+
+function tex(w, h, paint, rep = [1, 1]) {
+  const c = document.createElement("canvas"); c.width = w; c.height = h;
+  paint(c.getContext("2d"), w, h);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 16; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(...rep);
+  return t;
+}
+function canvasT(w, h, paint) {
+  const c = document.createElement("canvas"); c.width = w; c.height = h;
+  paint(c.getContext("2d"), w, h);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 16;
+  return t;
+}
+
+let G = scene;
+const put = (m, x, y, z, rx = 0, ry = 0, rz = 0) => {
+  m.position.set(x, y, z); m.rotation.set(rx, ry, rz);
+  m.castShadow = m.receiveShadow = true; G.add(m); return m;
+};
+const rb = (w, h, d, r, m, x, y, z, ry = 0) =>
+  put(new THREE.Mesh(new RoundedBoxGeometry(w, h, d, 3, Math.min(r, w / 2 - 1e-3, h / 2 - 1e-3, d / 2 - 1e-3)), m), x, y, z, 0, ry);
+const box = (w, h, d, m, x, y, z, ry = 0, rx = 0, rz = 0) =>
+  put(new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m), x, y, z, rx, ry, rz);
+const cyl = (rt, rbm, h, m, x, y, z, seg = 20) =>
+  put(new THREE.Mesh(new THREE.CylinderGeometry(rt, rbm, h, seg), m), x, y, z);
+const tube = (pts, r, m, seg = 24) =>
+  put(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(...p))), seg, r, 8), m), 0, 0, 0);
+const lathe = (pts, m, x, y, z, seg = 20) =>
+  put(new THREE.Mesh(new THREE.LatheGeometry(pts.map(([a, b]) => new THREE.Vector2(a, b)), seg), m), x, y, z);
+const group = (fn, x = 0, y = 0, z = 0, ry = 0) => {
+  const g = new THREE.Group(), p = G; G = g; fn(); G = p;
+  g.position.set(x, y, z); g.rotation.y = ry;
+  g.traverse((o) => { if (o.isMesh && !o.userData.noShadow) o.castShadow = o.receiveShadow = true; });
+  G.add(g); return g;
+};
+function plane(w, d, m, x, y, z, rx = -Math.PI / 2, ry = 0, rz = 0) {
+  const o = new THREE.Mesh(new THREE.PlaneGeometry(w, d), m);
+  o.rotation.set(rx, ry, rz); o.position.set(x, y, z); o.receiveShadow = true;
+  scene.add(o); return o;
+}
+
+const TICK = [], GLOW = [], NOINK = [];
+const LOOP = 80000, ANIM_PERIOD = 40000;
+const CN = '"KaiTi", "STKaiti", "FangSong", "SimSun", "Microsoft YaHei", serif';
+const say = (g, t, x, y, size, color, weight = 900, align = "center") => {
+  g.font = `${weight} ${size}px ${CN}`; g.fillStyle = color;
+  g.textAlign = align; g.textBaseline = "middle"; g.fillText(t, x, y);
+};
+const vsay = (g, t, x, y, size, color, weight = 900, gap = 1.08) => {
+  const chars = [...t];
+  const y0 = y - ((chars.length - 1) * size * gap) / 2;
+  chars.forEach((ch, i) => say(g, ch, x, y0 + i * size * gap, size, color, weight));
+};
+
+// Night Variant + Eastern Folk Woodblock Palette
+const C = {
+  stone: "#4C566A",
+  stoneLight: "#69758D",
+  stoneDark: "#2C3344",
+  bluestone: "#354056",
+  timber: "#2D1D1A",
+  timberMid: "#4E2F26",
+  timberDark: "#1C1211",
+  plaster: "#848B9B",
+  plasterWarm: "#79716E",
+  brickGrey: "#485266",
+  plankBrown: "#3D2B24",
+  vermilion: "#721E1A",
+  vermilionBright: "#8A241E",
+  roofTile: "#283247",
+  roofGlazed: "#213B47",
+  roofBrick: "#353E52",
+  roofRidge: "#48546E",
+  gold: "#C89538",
+  pine: "#1C3839",
+  rock: "#222B3E",
+  rockLight: "#333F58",
+  lanternRed: "#FF4224",
+  amber: "#FFB347",
+  ghostCyan: "#2EF2D6",
+  whiteRobe: "#CBD1DC",
+  blackRobe: "#1B202E",
+  ink: "#070810"
+};
+
+const emissiveOf = (() => {
+  const cache = new Map();
+  return (img) => {
+    if (cache.has(img)) return cache.get(img);
+    const c = document.createElement("canvas"); c.width = img.width; c.height = img.height;
+    const g = c.getContext("2d"); g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, c.width, c.height), a = d.data;
+    for (let i = 0; i < a.length; i += 4) {
+      const r = a[i], gg = a[i + 1], b = a[i + 2];
+      const warm = r > 180 && gg > 110 && r - b > 60;
+      const cyan = b > 170 && gg > 170 && r < 140;
+      if (!(warm || cyan)) { a[i] = a[i + 1] = a[i + 2] = 0; }
+    }
+    g.putImageData(d, 0, 0);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+    cache.set(img, t); return t;
+  };
+})();
+
+const hdrBasic = (hex, mult = 1.25, extra = {}) => {
+  const col = new THREE.Color(hex).multiplyScalar(mult);
+  return new THREE.MeshBasicMaterial({ color: col, ...extra });
+};
+const hdrMapBasic = (map, mult = 1.05, extra = {}) => {
+  const col = new THREE.Color("#ffffff").multiplyScalar(mult);
+  return new THREE.MeshBasicMaterial({ map, color: col, ...extra });
+};
+
+// ---------- 1. True 3D Pingdu Mountain Heightfield (丰都名山实景地形) ----------
+function terrainH(x, z) {
+  let y = 2.6;
+  const ax = Math.abs(x);
+  if (z < 9.5) {
+    const rise = 15.8 * smoothstep(-3.0, -40.5, z);
+    y = 2.6 + rise;
+    const flank = smoothstep(4.5, 12.5, ax);
+    const ridgeWave =
+      1.7 * Math.sin(x * 0.19 + z * 0.11) +
+      1.3 * Math.cos(z * 0.21 - x * 0.08) +
+      0.85 * Math.sin(x * 0.37 - z * 0.27);
+    const leftSpur = Math.exp(-(((x + 12.0) / 5.5) ** 2 + ((z + 11.5) / 8.0) ** 2)) * 2.2;
+    const rightPromontory = Math.exp(-(((x - 12.0) / 5.2) ** 2 + ((z + 23.0) / 7.5) ** 2)) * 3.1;
+    const ravine = Math.exp(-(((ax - 8.2) / 3.2) ** 2 + ((z + 17.5) / 9.0) ** 2)) * -1.45;
+    const outerRise = Math.max(0, ax - 15.0) * 0.26 * smoothstep(4.0, -35.0, z);
+    y += flank * (ridgeWave + leftSpur + rightPromontory + ravine + outerRise);
+
+    const summitFlat = (1 - smoothstep(10.0, 18.0, ax)) * smoothstep(-37.0, -41.0, z) * (1 - smoothstep(-50.0, -56.0, z));
+    y = y * (1 - summitFlat) + 18.4 * summitFlat;
+
+    /* contoured corridor cut for 9-cavern 18-Layer Hell corridor on right ridge (Z: -38.5 -> -11.5) */
+    const inHell = smoothstep(16.2, 18.8, x) * (1 - smoothstep(25.8, 28.8, x)) * smoothstep(-39.0, -35.8, z) * (1 - smoothstep(-12.5, -9.8, z));
+    if (inHell > 0.001) {
+      const hellFloor = 20.4 - 14.4 * smoothstep(-37.0, -13.0, z);
+      y = y * (1 - inHell * 0.92) + Math.min(y, hellFloor) * (inHell * 0.92);
+    }
+
+    /* contoured corridor cut for Flight 3 stairway (Ghost Gate +2.0/-22.5 -> Summit -0.5/-39.2) */
+    const f3U = smoothstep(-22.5, -39.2, z);
+    const f3X = 2.0 - 2.5 * f3U;
+    const inF3 = (1 - smoothstep(2.6, 5.2, Math.abs(x - f3X))) * smoothstep(-21.2, -23.2, z) * (1 - smoothstep(-38.5, -40.5, z));
+    if (inF3 > 0.001) {
+      const f3Floor = 10.2 + 7.9 * f3U;
+      y = y * (1 - inF3 * 0.92) + Math.min(y, f3Floor) * (inF3 * 0.92);
+    }
+
+    if (z < -52.0) {
+      const backU = smoothstep(-52.0, -82.0, z);
+      const peakNoise = 3.6 * Math.sin(x * 0.14 + 0.7) + 2.4 * Math.cos(z * 0.15) + 1.8 * Math.sin((x + z) * 0.22);
+      const centerNotch = (1 - smoothstep(5.0, 14.0, ax)) * 3.5;
+      y += backU * (2.5 + peakNoise + Math.max(0, ax - 12.0) * 0.25 - centerNotch);
+    }
+  } else {
+    /* Yangtze river bank transition (z > 10.2 plunges to riverbed -0.45m; far cliffs stay >24m out) */
+    const riverDepth = smoothstep(9.5, 11.2, z);
+    const farShore = smoothstep(22.0, 30.0, ax);
+    const bankY = 0.85 * (1 - riverDepth) + (-0.45) * riverDepth;
+    const cliffY = 1.4 + Math.max(0, ax - 24.0) * 0.18;
+    y = bankY * (1 - farShore) + cliffY * farShore;
+  }
+  return y;
+}
+
+{
+  const mGeo = new THREE.PlaneGeometry(160, 145, 108, 108);
+  mGeo.rotateX(-Math.PI / 2);
+  mGeo.translate(0, 0, -24);
+  const pos = mGeo.attributes.position;
+  for (let i = 0; i < pos.count; i++) pos.setY(i, terrainH(pos.getX(i), pos.getZ(i)));
+  mGeo.computeVertexNormals();
+  const mTex = tex(1024, 1024, (g, w, h) => {
+    g.fillStyle = "#1D283A"; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 650; i++) {
+      g.fillStyle = rnd() < 0.55 ? "#1A3336" : (rnd() < 0.5 ? "#26334A" : "#162132");
+      g.beginPath(); g.ellipse(rnd() * w, rnd() * h, 14 + rnd() * 38, 6 + rnd() * 16, rnd() * 0.5, 0, 7); g.fill();
+    }
+  }, [4, 4]);
+  const mountainMesh = new THREE.Mesh(mGeo, T_(mTex));
+  mountainMesh.receiveShadow = true; mountainMesh.castShadow = true;
+  scene.add(mountainMesh);
+}
+
+// Asymmetric tapered ink-wash rock peaks & gnarled mountain pines
+function crag(x, z, w, h, d, ry = 0) {
+  const y0 = terrainH(x, z) - 0.9;
+  group(() => {
+    const rMain = Math.max(w, d) * 0.48;
+    const c1 = new THREE.Mesh(new THREE.CylinderGeometry(rMain * 0.24, rMain, h * 0.86, 7), mat(C.rock));
+    c1.scale.set(w / (2 * rMain), 1, d / (2 * rMain));
+    c1.position.set(0, h * 0.42, 0); c1.rotation.y = ry; G.add(c1);
+    const c2 = new THREE.Mesh(new THREE.CylinderGeometry(rMain * 0.18, rMain * 0.72, h * 0.65, 6), mat(C.rockLight));
+    c2.scale.set(w / (2 * rMain), 1, d / (2 * rMain));
+    c2.position.set(w * 0.24, h * 0.30, -d * 0.15); c2.rotation.set(0.06, ry + 0.6, -0.1); G.add(c2);
+  }, x, y0, z);
+}
+function pine(px, pz, sc = 1, pyOverride = null) {
+  const py = (pyOverride ?? terrainH(px, pz)) - 0.15;
+  return group(() => {
+    tube([[0, 0, 0], [0.22 * sc, 1.0 * sc, 0.1], [-0.15 * sc, 2.0 * sc, -0.1], [0.12 * sc, 2.8 * sc, 0]], 0.13 * sc, mat(C.timberDark), 10);
+    for (const [cx, cy, cz, r] of [[0.32, 2.1, 0.12, 1.0], [-0.45, 2.55, 0.2, 0.88], [0.08, 3.05, -0.1, 1.1]]) {
+      const puff = new THREE.Mesh(new THREE.SphereGeometry(r * sc, 12, 8), mat(C.pine));
+      puff.scale.set(1.35, 0.5, 1.15); puff.position.set(cx * sc, cy * sc, cz * sc); G.add(puff);
+    }
+  }, px, py, pz);
+}
+
+for (const [cx, cz, w, h, d, ry] of [
+  [-16.8, -2.5, 4.4, 4.2, 4.2, 0.4], [16.5, -5.2, 4.8, 4.5, 4.4, -0.5],
+  [-17.5, -15.5, 5.2, 6.2, 5.0, 0.6],
+  [-22.5, -48.5, 8.5, 9.2, 7.5, 0.4], [22.8, -47.5, 8.5, 9.4, 7.5, -0.4]
+]) crag(cx, cz, w, h, d, ry);
+
+for (const [px, pz, sc] of [
+  [-14.6, 4.2, 0.9], [14.8, 3.5, 0.95], [-17.2, -8.5, 1.0], [13.8, -6.5, 1.0],
+  [-15.4, -19.2, 1.1], [26.5, -1.5, 1.05], [-7.5, -31.0, 1.0], [8.5, -31.8, 1.0],
+  [-24.2, -39.2, 1.2], [23.8, -40.5, 1.15], [-19.8, -49.5, 1.35], [19.8, -48.5, 1.35],
+  [-9.8, -52.5, 1.25], [9.8, -52.0, 1.25]
+]) pine(px, pz, sc);
+
+// ---------- textures & shared architectural parts ----------
+const folkFacadeTex = (() => {
+  const cache = {};
+  return (variant, baseHex, wCols, hRows, litChance = 0.48) => {
+    const k = `${variant}_${baseHex}_${wCols}_${hRows}_${litChance}`;
+    return cache[k] ||= tex(512, 512, (g, w, h) => {
+      g.fillStyle = baseHex; g.fillRect(0, 0, w, h);
+      const cw = w / wCols, ch = h / hRows;
+      for (let r = 0; r < hRows; r++) {
+        for (let c = 0; c < wCols; c++) {
+          const x = c * cw, y = r * ch;
+          g.fillStyle = variant === 2 ? "#353D4E" : "#2A1B18";
+          g.fillRect(x, y, cw * 0.1, ch);
+          g.fillRect(x + cw * 0.9, y, cw * 0.1, ch);
+          g.fillRect(x, y, cw, ch * 0.14);
+          g.fillRect(x, y + ch * 0.86, cw, ch * 0.14);
+          const lit = rnd() < litChance;
+          const wx = x + cw * 0.18, wy = y + ch * 0.22, ww = cw * 0.64, wh = ch * 0.54;
+          g.fillStyle = lit ? (rnd() < 0.85 ? "#EB9A3B" : "#E86F38") : "#192234";
+          g.fillRect(wx, wy, ww, wh);
+          g.fillStyle = "#261715";
+          g.fillRect(wx + ww * 0.46, wy, ww * 0.08, wh);
+          for (let i = 1; i <= (variant === 2 ? 1 : 3); i++) g.fillRect(wx, wy + wh * (i * (variant === 2 ? 0.5 : 0.25)), ww, wh * 0.06);
+        }
+      }
+    });
+  };
+})();
+
+const folkFacadeMat = (variant, wallHex, wCols, hRows, litChance = 0.48, emInt = 0.70) => {
+  const t = folkFacadeTex(variant, wallHex, wCols, hRows, litChance);
+  const em = emissiveOf(t.image);
+  return new THREE.MeshToonMaterial({ map: t, gradientMap: ramp, emissive: "#ffffff", emissiveMap: em, emissiveIntensity: emInt });
+};
+
+const stoneWallTex = tex(512, 512, (g, w, h) => {
+  g.fillStyle = "#293246"; g.fillRect(0, 0, w, h);
+  const rows = 10, rh = h / rows;
+  for (let r = 0; r < rows; r++) {
+    const cols = 6, cw = w / cols, off = (r % 2) * (cw * 0.5);
+    for (let c = -1; c <= cols; c++) {
+      const k = new THREE.Color("#313C53").offsetHSL(0, 0, (rnd() - 0.5) * 0.08);
+      g.fillStyle = "#" + k.getHexString();
+      g.fillRect(c * cw + off + 3, r * rh + 3, cw - 6, rh - 6);
+    }
+  }
+}, [1.5, 1.0]);
+const stoneWallM = T_(stoneWallTex);
+
+const flagTex = tex(1024, 2048, (g, w, h) => {
+  g.fillStyle = "#313B50"; g.fillRect(0, 0, w, h);
+  const rows = 36, cols = 14, rw = w / cols, rh = h / rows;
+  for (let r = 0; r < rows; r++) {
+    const off = (r % 2) * (rw * 0.5);
+    for (let c = -1; c <= cols; c++) {
+      const k = new THREE.Color("#36425A").offsetHSL(0, 0, (rnd() - 0.5) * 0.07);
+      g.fillStyle = "#" + k.getHexString();
+      g.fillRect(c * rw + off + 2, r * rh + 2, rw - 4, rh - 4);
+    }
+  }
+  g.strokeStyle = "#222938"; g.lineWidth = 3; g.strokeRect(w * 0.34, 0, w * 0.32, h);
+}, [1.2, 4.5]);
+const flagM = T_(flagTex);
+
+// Roof Typology A: Curved Hipped-Gable (歇山顶) with flying upturned corners & ridge beasts
+function chineseRoof(w, d, h, o = {}) {
+  const tileM = mat(o.tile || C.roofTile), ridgeM = mat(o.ridge || C.roofRidge);
+  const goldM = mat(o.gold || C.gold), timM = mat(C.timber);
+  return group(() => {
+    const shape = new THREE.Shape();
+    shape.moveTo(-d / 2, 0); shape.quadraticCurveTo(-d * 0.22, h * 0.34, 0, h);
+    shape.quadraticCurveTo(d * 0.22, h * 0.34, d / 2, 0); shape.lineTo(-d / 2, 0);
+    const geo = new THREE.ExtrudeGeometry(shape, { depth: w, bevelEnabled: false, curveSegments: 8 });
+    geo.translate(0, 0, -w / 2); geo.rotateY(Math.PI / 2);
+    G.add(new THREE.Mesh(geo, tileM));
+    box(w + 0.18, 0.12, d + 0.18, timM, 0, 0.02, 0);
+    const nRibs = Math.max(4, Math.round(w / 0.9));
+    for (let i = 0; i <= nRibs; i++) {
+      const rx = -w / 2 + (i / nRibs) * w;
+      for (const sz of [-1, 1]) {
+        const rib = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, d * 0.56), ridgeM);
+        rib.position.set(rx, h * 0.38, sz * d * 0.26); rib.rotation.x = sz * Math.atan2(h, d * 0.52); G.add(rib);
+      }
+    }
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      tube([[sx * (w * 0.42), h * 0.16, sz * (d * 0.38)], [sx * (w * 0.52), h * 0.12, sz * (d * 0.52)], [sx * (w * 0.62), h * 0.36, sz * (d * 0.62)]], 0.085, ridgeM, 8);
+      const fin = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.28, 6), goldM);
+      fin.position.set(sx * (w * 0.63), h * 0.45, sz * (d * 0.63)); fin.rotation.z = -sx * 0.55; fin.rotation.x = sz * 0.45; G.add(fin);
+    }
+    box(w * 0.86, 0.22, 0.22, ridgeM, 0, h + 0.05, 0);
+    for (const sx of [-1, 1]) { box(0.28, 0.42, 0.26, goldM, sx * w * 0.43, h + 0.2, 0); box(0.16, 0.24, 0.18, ridgeM, sx * w * 0.46, h + 0.42, 0); }
+    if (o.finial) lathe([[0, 0], [0.22, 0.08], [0.12, 0.25], [0.18, 0.4], [0.05, 0.68], [0, 0.78]], goldM, 0, h + 0.12, 0, 12);
+  }, o.x || 0, o.y || 0, o.z || 0, o.ry || 0);
+}
+
+// Roof Typology B: Simple Flush Gable / Shed Vernacular Roof (硬山顶 / 单坡顶, stepped gable walls)
+function gableRoof(w, d, h, o = {}) {
+  const tileM = mat(o.tile || C.roofBrick), wallM = mat("#2C3448"), capM = mat(C.roofRidge), timM = mat(C.timberDark);
+  return group(() => {
+    const s = new THREE.Shape();
+    if (o.shed) {
+      s.moveTo(-d / 2, 0); s.lineTo(-d / 2, h); s.lineTo(d / 2, 0.12); s.lineTo(d / 2, 0); s.closePath();
+    } else {
+      s.moveTo(-d / 2, 0); s.lineTo(0, h); s.lineTo(d / 2, 0); s.closePath();
+    }
+    const geo = new THREE.ExtrudeGeometry(s, { depth: w, bevelEnabled: false });
+    geo.translate(0, 0, -w / 2); geo.rotateY(Math.PI / 2);
+    G.add(new THREE.Mesh(geo, tileM));
+    box(w + 0.24, 0.08, d + 0.24, timM, 0, 0.02, 0);
+    if (o.matou) {
+      /* stepped dark-slate gable trim with tiled ridge caps (青瓦挑檐山墙) */
+      for (const sx of [-1, 1]) {
+        const gx = sx * (w * 0.5 + 0.06);
+        box(0.18, h * 0.62, d * 0.84, wallM, gx, h * 0.31, 0);
+        box(0.18, h * 0.34, d * 0.44, wallM, gx, h * 0.72, 0);
+        box(0.24, 0.12, d * 0.88, capM, gx, h * 0.62, 0);
+        box(0.24, 0.12, d * 0.48, capM, gx, h * 0.90, 0);
+        box(0.12, h * 0.92, 0.12, timM, gx, h * 0.46, 0);
+      }
+    }
+  }, o.x || 0, o.y || 0, o.z || 0, o.ry || 0);
+}
+
+function dougong(x, y, z, scale = 1) {
+  group(() => {
+    box(0.42 * scale, 0.14 * scale, 0.42 * scale, mat(C.vermilion), 0, 0, 0);
+    box(0.68 * scale, 0.12 * scale, 0.34 * scale, mat(C.gold), 0, 0.13 * scale, 0);
+    box(0.92 * scale, 0.12 * scale, 0.54 * scale, mat(C.timberMid), 0, 0.25 * scale, 0);
+  }, x, y, z);
+}
+
+function lantern(x, y, z, o = {}) {
+  const r = o.r || 0.3, h = o.h || 0.48, color = o.color || C.lanternRed;
+  return group(() => {
+    if (o.cord) cyl(0.015, 0.015, o.cord, mat(C.timberDark), 0, h * 0.5 + o.cord / 2, 0, 6);
+    const core = new THREE.Mesh(new THREE.SphereGeometry(r, 14, 10), hdrBasic(color, o.mult || 1.25));
+    core.scale.set(1, h / (2 * r), 1); core.userData.noShadow = true; G.add(core); GLOW.push(core);
+    cyl(r * 0.48, r * 0.55, 0.09, mat(C.timberDark), 0, h * 0.52, 0, 10);
+    cyl(r * 0.45, r * 0.4, 0.08, mat(C.timberDark), 0, -h * 0.52, 0, 10);
+    cyl(0.04, 0.08, h * 0.52, mat(C.vermilionBright), 0, -h * 0.84, 0, 8);
+    if (o.cone) {
+      const coneM = new THREE.MeshBasicMaterial({ color: o.coneColor || "#FF8A4C", transparent: true, opacity: o.coneOp || 0.07, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+      const lc = new THREE.Mesh(new THREE.ConeGeometry(o.coneR || 1.7, o.coneH || 4.2, 18, 1, true), coneM);
+      lc.position.set(0, -(o.coneH || 4.2) * 0.5, 0); lc.userData.noShadow = true; G.add(lc); NOINK.push(lc);
+    }
+  }, x, y, z);
+}
+
+function plaque(text, w, h, d, bg, fg, border, o = {}) {
+  const t = canvasT(o.cw || 512, o.ch || 192, (g, cw, ch) => {
+    g.fillStyle = bg; g.fillRect(0, 0, cw, ch);
+    g.strokeStyle = border; g.lineWidth = Math.max(6, Math.min(cw, ch) * 0.06);
+    g.strokeRect(g.lineWidth, g.lineWidth, cw - g.lineWidth * 2, ch - g.lineWidth * 2);
+    if (o.vert) vsay(g, text, cw / 2, ch / 2, o.fs || cw * 0.52, fg, 900, 1.06);
+    else say(g, text, cw / 2, ch / 2, o.fs || ch * 0.56, fg, 900);
+  });
+  const frontMat = o.glow ? hdrMapBasic(t, o.mult || 1.02) : T_(t);
+  const sideMat = mat(o.side || C.timber);
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), [sideMat, sideMat, sideMat, sideMat, frontMat, frontMat]);
+  if (o.glow) GLOW.push(mesh);
+  return mesh;
+}
+
+const SIGN_COLORS = [["#9E221D", "#FFE088"], ["#1F2636", "#FFBA52"], ["#A6321E", "#FFF0C2"], ["#2B1B18", "#F7C968"]];
+
+// =========================================================================
+// SIX BESPOKE ARCHITECTURAL TYPOLOGY GENERATORS (丰都名山六类差异化建筑模型)
+// =========================================================================
+
+// Typology 1: 庙宇 / 殿宇 (templeHall) — Raised bluestone terrace, vermilion colonnade, dougong, courtyard walls, incense cauldron
+function templeHall(x, y, z, ry, o = {}) {
+  const w = o.w || 8.0, d = o.d || 5.4, h = o.h || 3.4, bays = o.bays || 4;
+  return group(() => {
+    const red = mat(C.vermilionBright), redD = mat(C.vermilion), st = mat(C.stoneLight), dark = mat(C.timberDark);
+    /* stepped masonry podium anchored deep into mountain slope */
+    box(w + 2.4, 5.8, d + 3.2, stoneWallM, 0, -2.9, 0.4);
+    box(w + 2.6, 0.34, d + 3.4, st, 0, 0.17, 0.4);
+    /* front colonnade & lattice sanctuary walls */
+    for (let i = 0; i <= bays; i++) {
+      let cx = -w * 0.44 + (i / bays) * (w * 0.88);
+      if (o.niche && bays === 5) {
+        const halfOpen = Math.max(2.45, (o.nicheW || 5.4) * 0.5 + 0.25);
+        if (i === 2) cx = -halfOpen;
+        else if (i === 3) cx = halfOpen;
+      }
+      cyl(0.2, 0.22, h, red, cx, h * 0.5 + 0.34, d * 0.5 + 0.1, 12);
+      dougong(cx, h + 0.35, d * 0.5 + 0.05, 0.85);
+    }
+    if (o.niche || o.sanctuary) {
+      const wallM = folkFacadeMat(0, C.vermilion, Math.max(2, Math.floor(bays * 0.4)), 2, 0.48);
+      const nw = o.nicheW || (o.sanctuary ? 2.6 : 5.4), nh = o.nicheH || (o.sanctuary ? 2.45 : 3.35), nd = o.nicheD || (o.sanctuary ? 2.1 : 3.2);
+      const totW = w * 0.88, totD = d * 0.85, totH = h - 0.15;
+      const sideW = (totW - nw) * 0.5, zFront = -0.15 + totD * 0.5, zBackD = Math.max(0.5, totD - nd);
+      for (const sx of [-1, 1]) box(sideW, totH, totD, wallM, sx * (nw * 0.5 + sideW * 0.5), totH * 0.5 + 0.34, -0.15);
+      box(nw + 0.06, totH, zBackD, wallM, 0, totH * 0.5 + 0.34, -0.15 - nd * 0.5);
+      box(nw + 0.06, Math.max(0.26, totH - nh), nd, redD, 0, 0.34 + nh + Math.max(0.26, totH - nh) * 0.5, zFront - nd * 0.5);
+      const nicheInM = mat("#3A1012");
+      box(nw, nh, 0.14, nicheInM, 0, 0.34 + nh * 0.5, zFront - nd + 0.07);
+      for (const sx of [-1, 1]) box(0.14, nh, nd, nicheInM, sx * (nw * 0.5 - 0.07), 0.34 + nh * 0.5, zFront - nd * 0.5);
+      box(nw, 0.12, nd, nicheInM, 0, 0.34 + nh - 0.06, zFront - nd * 0.5);
+      const nl = new THREE.PointLight("#FFCC78", o.niche ? 3.5 : 2.2, 13, 1.35);
+      nl.position.set(0, 0.34 + nh * 0.90, zFront + 1.25); G.add(nl);
+      if (o.niche) {
+        const rim = new THREE.PointLight("#60A8FF", 1.8, 9, 1.5);
+        rim.position.set(0, 0.34 + nh * 0.86, zFront - nd * 0.4); G.add(rim);
+      }
+      if (o.nicheFn) o.nicheFn();
+    } else {
+      box(w * 0.88, h - 0.15, d * 0.85, folkFacadeMat(0, C.vermilion, bays, 2, 0.52), 0, h * 0.5 + 0.34, -0.15);
+      const door = new THREE.Mesh(new THREE.BoxGeometry(w * 0.22, h * 0.72, 0.22), hdrBasic("#FFB347", 1.02));
+      door.position.set(0, h * 0.36 + 0.34, d * 0.42); G.add(door); GLOW.push(door);
+      box(w * 0.24, h * 0.75, 0.12, dark, 0, h * 0.36 + 0.34, d * 0.4);
+    }
+
+    if (o.doubleEave) {
+      chineseRoof(w + 1.6, d + 2.0, 1.5, { x: 0, y: h + 0.55, z: 0, tile: C.roofTile, ridge: C.roofRidge });
+      box(w * 0.76, 1.35, d * 0.65, folkFacadeMat(1, C.vermilion, Math.max(3, bays - 1), 1, 0.55), 0, h + 1.9, -0.1);
+      chineseRoof(w * 0.9, d * 0.82, 1.75, { x: 0, y: h + 2.55, z: -0.1, tile: C.roofTile, ridge: C.roofRidge, finial: true });
+    } else {
+      chineseRoof(w + 1.4, d + 1.8, 1.45, { x: 0, y: h + 0.55, z: 0, tile: C.roofTile, ridge: C.roofRidge, finial: true });
+    }
+    /* courtyard wing walls & bronze incense cauldron */
+    if (o.courtyard) {
+      for (const sx of [-1, 1]) box(0.28, 1.4, 2.2, stoneWallM, sx * (w * 0.5 + 0.8), 1.0, d * 0.5 + 1.1);
+      if (o.niche) {
+        for (const sx of [-1, 1]) lathe([[0, 0], [0.28, 0.06], [0.16, 0.36], [0.36, 0.6], [0.32, 0.78], [0, 0.78]], mat("#4B4A3E"), sx * w * 0.3, 0.34, d * 0.5 + 1.2, 12);
+      } else {
+        lathe([[0, 0], [0.3, 0.06], [0.18, 0.4], [0.4, 0.65], [0.35, 0.85], [0, 0.85]], mat("#4B4A3E"), 0, 0.34, d * 0.5 + 1.4, 12);
+      }
+    }
+    if (o.title) {
+      const tp = plaque(o.title, Math.min(3.1, w * 0.45), 0.78, 0.18, "#221014", "#FFE9A6", "#E0AC40", { cw: 540, ch: 180, fs: 112, glow: true, mult: 1.05 });
+      tp.position.set(0, o.doubleEave ? h + 2.15 : (o.sanctuary ? h + 0.25 : h + 0.15), d * 0.5 + (o.doubleEave ? 1.15 : (o.sanctuary ? 0.64 : 0.4))); G.add(tp);
+    }
+    for (const lx of [-w * 0.36, w * 0.36]) lantern(lx, h - 0.15, d * 0.5 + 0.52, { r: 0.24, h: 0.4, mult: 1.24 });
+  }, x, y, z, ry);
+}
+
+// Typology 2: 殿阁 / 楼阁 (multiStoreyPavilion) — Tall 3-tier tapering tower, wrap galleries, glazed teal-tile spire roof
+function multiStoreyPavilion(x, y, z, ry, o = {}) {
+  const baseW = o.w || 4.8, tiers = o.tiers || 3;
+  return group(() => {
+    const red = mat(C.vermilionBright), tim = mat(C.timber), gold = mat(C.gold);
+    box(baseW + 1.0, 5.5, baseW + 1.0, stoneWallM, 0, -2.75, 0);
+    box(baseW + 1.2, 0.3, baseW + 1.2, mat(C.stoneLight), 0, 0.15, 0);
+    let curY = 0.3;
+    for (let t = 0; t < tiers; t++) {
+      const sc = 1 - t * 0.15, w = baseW * sc, th = 2.15 - t * 0.18;
+      const mf = folkFacadeMat(1, C.vermilion, 3, 1, 0.55, 0.72);
+      box(w, th, w, mf, 0, curY + th * 0.5, 0);
+      /* wrap-around balcony gallery (平座环廊) */
+      box(w + 0.85, 0.14, w + 0.85, mat(C.timberMid), 0, curY + 0.05, 0);
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) cyl(0.09, 0.1, th, red, sx * (w * 0.5 + 0.25), curY + th * 0.5, sz * (w * 0.5 + 0.25), 8);
+      /* upturned conical/pyramidal glazed tier eave */
+      if (t < tiers - 1) {
+        const eaves = new THREE.Mesh(new THREE.ConeGeometry((w + 1.5) * 0.76, 0.95, 4), mat(C.roofGlazed));
+        eaves.rotation.y = Math.PI / 4; eaves.position.y = curY + th + 0.42; G.add(eaves);
+        lantern(w * 0.5 + 0.4, curY + th - 0.15, w * 0.5 + 0.4, { r: 0.18, h: 0.3, mult: 1.25 });
+      } else {
+        const topCone = new THREE.Mesh(new THREE.ConeGeometry((w + 1.6) * 0.78, 1.75, 4), mat(C.roofGlazed));
+        topCone.rotation.y = Math.PI / 4; topCone.position.y = curY + th + 0.85; G.add(topCone);
+        lathe([[0, 0], [0.22, 0.08], [0.09, 0.45], [0.14, 0.65], [0.02, 1.05]], gold, 0, curY + th + 1.65, 0, 10);
+      }
+      curY += th + (t < tiers - 1 ? 0.55 : 0);
+    }
+    if (o.banner) {
+      const [bg, fg] = SIGN_COLORS[o.bCol % SIGN_COLORS.length];
+      const bn = plaque(o.banner, 0.72, 2.1, 0.1, bg, fg, "#C9933B", { vert: true, cw: 160, ch: 480, fs: 98, glow: true, mult: 1.04 });
+      bn.position.set(baseW * 0.5 + 0.6, 3.2, baseW * 0.5 + 0.2); G.add(bn);
+    }
+  }, x, y, z, ry);
+}
+
+// Typology 4: 客栈 / 茶肆 (chuandouInn) — Irregular L-shaped Chuandou stilted timber inns, stepped gable fire walls, stacked banners
+function chuandouInn(x, y, z, ry, o = {}) {
+  const w = o.w || 4.8, d = o.d || 4.2, h = o.h || 4.8, stiltH = o.stiltH ?? 2.1;
+  return group(() => {
+    const tim = mat(C.timber), timM = mat(C.timberMid);
+    box(w + 0.4, 4.5, d + 0.4, stoneWallM, 0, -2.25, 0);
+    /* irregular timber stilts extending to mountain slope */
+    for (let cx = -w * 0.42; cx <= w * 0.43; cx += w * 0.42) {
+      cyl(0.11, 0.12, stiltH + 1.6, tim, cx, stiltH * 0.5 - 0.8, d * 0.44, 8);
+      cyl(0.11, 0.12, stiltH + 1.6, tim, cx, stiltH * 0.5 - 0.8, -d * 0.3, 8);
+    }
+    box(w + 0.3, 0.18, d + 0.7, timM, 0, stiltH, 0.18);
+    /* main wing (white plaster + dark Chuandou beams) */
+    const mf = folkFacadeMat(0, C.plaster, Math.max(2, Math.round(w / 1.9)), 2, 0.42);
+    const ms = folkFacadeMat(1, C.plaster, 2, 2, 0.38);
+    const b1 = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), [ms, ms, mat(C.plaster), mat(C.plaster), mf, mf]);
+    b1.position.set(0, stiltH + h * 0.5, 0); G.add(b1);
+    gableRoof(w + 0.8, d + 1.1, 1.35, { x: 0, y: stiltH + h, z: 0, tile: C.roofTile, wall: C.plaster, matou: true });
+
+    /* L-shaped projecting veranda wing (错落挑廊偏房) */
+    const w2 = w * 0.56, d2 = d * 0.65, h2 = h * 0.72;
+    const wingX = (o.flipL ? -1 : 1) * (w * 0.36);
+    const b2 = new THREE.Mesh(new THREE.BoxGeometry(w2, h2, d2), [ms, ms, mat(C.plasterWarm), mat(C.plasterWarm), mf, mf]);
+    b2.position.set(wingX, stiltH + h2 * 0.5, d * 0.45); G.add(b2);
+    chineseRoof(w2 + 0.8, d2 + 0.9, 1.0, { x: wingX, y: stiltH + h2, z: d * 0.45, tile: C.roofTile, ridge: C.roofRidge });
+
+    /* overhanging timber railing & hanging lanterns (prevent glare overlap behind signboard) */
+    box(w + 0.25, 0.12, 0.7, timM, 0, stiltH + h * 0.48, d * 0.5 + 0.3);
+    box(w + 0.25, 0.08, 0.08, tim, 0, stiltH + h * 0.48 + 0.6, d * 0.5 + 0.62);
+    lantern(wingX * 1.48, stiltH + h2 - 0.28, d * 0.68, { r: 0.19, h: 0.32, color: "#FF8A34", cord: 0.26, mult: 1.06 });
+    lantern(-wingX * 0.75, stiltH + h - 0.38, d * 0.55, { r: 0.19, h: 0.32, color: C.lanternRed, cord: 0.26, mult: 1.08 });
+
+    if (o.banner) {
+      const [bg, fg] = SIGN_COLORS[o.bCol % SIGN_COLORS.length];
+      const bn = plaque(o.banner, 0.78, 2.35, 0.1, bg, fg, "#C9933B", { vert: true, cw: 180, ch: 540, fs: 105, glow: true, mult: 0.90 });
+      bn.position.set(wingX, stiltH + h * 0.55, d * 0.85);
+      if (o.faceCam) bn.rotation.y = -ry;
+      G.add(bn);
+    }
+  }, x, y, z, ry);
+}
+
+// Typology 5: 亭台 (cliffPavilion) — Open-air hexagonal/octagonal columned pavilions & cliff viewing terraces (no enclosed walls!)
+function cliffPavilion(x, y, z, ry, o = {}) {
+  const sides = o.sides || 6, rad = o.rad || 2.4;
+  return group(() => {
+    const stL = mat(C.stoneLight), red = mat(C.vermilionBright), gold = mat(C.gold), tim = mat(C.timberMid);
+    cyl(rad + 0.8, rad + 1.3, o.baseH || 5.2, stoneWallM, 0, -(o.baseH || 5.2) * 0.5, 0, sides);
+    cyl(rad + 0.9, rad + 0.9, 0.28, stL, 0, 0.14, 0, sides);
+    for (let k = 0; k < sides; k++) {
+      const a = (k / sides) * Math.PI * 2;
+      cyl(0.12, 0.14, 2.75, red, Math.cos(a) * rad * 0.76, 1.5, Math.sin(a) * rad * 0.76, 10);
+      /* open-air leaning benches (美人靠) */
+      if (k < sides - 1) {
+        const na = ((k + 0.5) / sides) * Math.PI * 2;
+        box(rad * 0.7, 0.42, 0.22, tim, Math.cos(na) * rad * 0.72, 0.45, Math.sin(na) * rad * 0.72, -na + Math.PI / 2);
+      }
+    }
+    const r1 = new THREE.Mesh(new THREE.ConeGeometry(rad + 1.2, 1.25, sides), mat(o.tile || C.roofGlazed));
+    r1.position.y = 3.35; G.add(r1);
+    if (o.doubleEave) {
+      cyl(rad * 0.52, rad * 0.52, 1.05, mat(C.vermilion), 0, 4.1, 0, sides);
+      const r2 = new THREE.Mesh(new THREE.ConeGeometry(rad * 0.85, 1.35, sides), mat(o.tile || C.roofGlazed));
+      r2.position.y = 5.2; G.add(r2);
+      lathe([[0, 0], [0.22, 0.06], [0.1, 0.45], [0.02, 0.7]], gold, 0, 5.85, 0, 10);
+    } else {
+      lathe([[0, 0], [0.18, 0.05], [0.08, 0.38], [0.02, 0.6]], gold, 0, 3.95, 0, 10);
+    }
+    if (o.title) {
+      const wp = plaque(o.title, 1.85, 0.62, 0.16, "#1E1624", "#FFDB78", "#C9933B", { cw: 380, ch: 140, fs: 86, glow: true, mult: 1.08 });
+      wp.position.set(0.15, 3.08, rad * 1.08); wp.rotation.y = 0.18; G.add(wp);
+    }
+    if (o.cauldron) lathe([[0, 0], [0.35, 0.08], [0.22, 0.45], [0.46, 0.72], [0.4, 0.92], [0.48, 0.98], [0, 0.98]], mat("#4B4A3E"), 0, 0.24, 0, 14);
+    lantern(0, 2.3, 0, { r: 0.25, h: 0.4, color: C.lanternRed, cone: true, coneR: 1.15, coneH: 2.2, coneOp: 0.055, mult: 1.28 });
+  }, x, y, z, ry);
+}
+
+// Typology 6: 山地民居 (hillsideDwelling) — Small irregular vernacular brick/plank dwellings, shed or flush-gable roofs, stone rubble bases
+function hillsideDwelling(x, z, ry, o = {}) {
+  const y = terrainH(x, z);
+  const w = o.w || 3.4, d = o.d || 3.0, h = o.h || 2.7;
+  const wallHex = o.plank ? C.plankBrown : C.brickGrey;
+  return group(() => {
+    box(w + 0.4, 3.8, d + 0.4, stoneWallM, 0, -1.7, 0);
+    const mf = folkFacadeMat(2, wallHex, 2, 1, 0.36, 0.65);
+    const ms = folkFacadeMat(2, wallHex, 1, 1, 0.28, 0.65);
+    const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), [ms, ms, mat(wallHex), mat(wallHex), mf, mf]);
+    b.position.set(0, h * 0.5 + 0.15, 0); G.add(b);
+    gableRoof(w + 0.5, d + 0.6, o.shed ? 0.95 : 1.05, { x: 0, y: h + 0.15, z: 0, tile: C.roofBrick, wall: wallHex, shed: !!o.shed });
+    /* side lean-to woodshed annex */
+    if (o.annex) {
+      box(1.4, 1.8, 1.8, mat(C.plankBrown), w * 0.5 + 0.6, 1.05, 0.1);
+      gableRoof(1.6, 2.0, 0.55, { x: w * 0.5 + 0.6, y: 1.95, z: 0.1, shed: true, tile: C.roofBrick });
+    }
+    lathe([[0, 0], [0.2, 0.04], [0.26, 0.28], [0.14, 0.48], [0.2, 0.54], [0, 0.54]], mat("#5B3C2B"), -w * 0.32, 0.2, d * 0.5 + 0.3, 10);
+    if (rnd() < 0.65) lantern(w * 0.25, h * 0.82, d * 0.5 + 0.25, { r: 0.16, h: 0.26, color: "#FF9238", cord: 0.15, mult: 1.2 });
+  }, x, y, z, ry);
+}
+
+// ---------- PLACE ALL 6 TYPOLOGIES ACROSS THE 3 ELEVATION TIERS (ORGANIC ASYMMETRIC SCATTER) ----------
+
+// TIER 1: 长江夜渡与山脚层 (Yangtze River & Mountain Foot, Y = 0.0 -> 3.2m, Z = +40 -> -5)
+const FOOT_Y = 2.6;
+{
+  const waterTex = tex(1024, 512, (g, w, h) => {
+    g.fillStyle = "#0E1C36"; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 620; i++) {
+      g.fillStyle = rnd() < 0.55 ? "rgba(96,142,208,0.12)" : "rgba(5,10,22,0.16)";
+      g.fillRect(rnd() * w, rnd() * h, 24 + rnd() * 72, 2 + rnd() * 4);
+    }
+  }, [6, 3]);
+  plane(140, 32.0, T_(waterTex), 0, 0.02, 24.5);
+}
+
+// 两艘长江冥渡乌篷船 (Sculling ferry boats flanking Naihe Bridge)
+function ferryBoat(bx, bz, ry, ph) {
+  const darkW = mat("#28201E"), wood = mat("#855C3D"), bamboo = mat("#3B3430"), cloth = mat("#2B354D"), straw = mat("#C8AC6E");
+  const bg = group(() => {
+    const hull = new THREE.Shape();
+    hull.moveTo(-2.3, 0.36); hull.quadraticCurveTo(-1.8, -0.04, 0, -0.06);
+    hull.quadraticCurveTo(1.8, -0.04, 2.4, 0.42); hull.lineTo(1.9, 0.44);
+    hull.quadraticCurveTo(0, 0.22, -1.9, 0.40); hull.closePath();
+    const hg = new THREE.ExtrudeGeometry(hull, { depth: 1.05, bevelEnabled: false, curveSegments: 10 });
+    hg.translate(0, 0, -0.525); G.add(new THREE.Mesh(hg, darkW));
+    box(3.4, 0.08, 0.92, wood, 0, 0.34, 0);
+    /* arched woven bamboo canopy (乌篷) */
+    const canopy = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.62, 1.85, 14, 1, false, 0, Math.PI), bamboo);
+    canopy.rotation.z = Math.PI / 2; canopy.rotation.y = Math.PI / 2;
+    canopy.scale.set(0.95, 1, 0.85); canopy.position.set(0.05, 0.36, 0); G.add(canopy);
+    for (const ax of [-0.7, 0, 0.7]) {
+      const rib = new THREE.Mesh(new THREE.TorusGeometry(0.61, 0.03, 6, 12, Math.PI), mat(C.timberDark));
+      rib.position.set(ax + 0.05, 0.36, 0); G.add(rib);
+    }
+    /* bow lantern, warm cabin brazier, seated phantom passenger & sculling ferryman */
+    cyl(0.03, 0.03, 0.82, wood, 1.95, 0.72, 0, 6);
+    lantern(2.05, 0.98, 0, { r: 0.18, h: 0.30, color: "#FF9C3E", cord: 0.14, mult: 1.24 });
+    const deckGlow = new THREE.PointLight("#FF9E44", 3.2, 5.5, 1.6); deckGlow.position.set(1.6, 1.15, 0.4); G.add(deckGlow);
+    /* seated passenger under bamboo awning */
+    lathe([[0.02, 0.38], [0.22, 0.38], [0.18, 0.72], [0.14, 0.92], [0.02, 0.92]], mat("#3E2832"), 0.25, 0, 0.05, 10);
+    put(new THREE.Mesh(new THREE.SphereGeometry(0.10, 10, 8), mat("#C7B096")), 0.25, 1.02, 0.05);
+    put(new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.58), mat("#1B1E2A")), 0.25, 1.04, 0.04, -0.2);
+    lantern(0.62, 0.62, 0.22, { r: 0.08, h: 0.13, color: "#FFAD48", cord: 0.06, mult: 1.08 });
+    /* stern ferryman with animated sculling motion */
+    const rowG = group(() => {
+      lathe([[0.02, 0.36], [0.24, 0.36], [0.19, 0.84], [0.16, 1.26], [0.02, 1.26]], cloth, 0, 0, 0, 10);
+      const fh = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 8), mat("#C7B096"));
+      fh.position.set(0, 1.38, 0); G.add(fh);
+      const hat = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.18, 12), straw);
+      hat.position.set(0, 1.50, 0); G.add(hat);
+      const oar = cyl(0.025, 0.04, 1.85, wood, -0.20, 0.56, 0.38, 6);
+      oar.rotation.set(0.55, 0, 0.45);
+      TICK.push((ms) => {
+        const t2 = ((ms / ANIM_PERIOD) * 16 + ph) * Math.PI * 2;
+        oar.rotation.y = Math.sin(t2) * 0.32;
+        rowG.rotation.x = Math.sin(t2) * 0.08;
+      });
+    }, -1.55, 0, 0);
+  }, bx, 0.06, bz, ry);
+  bg.userData.noMerge = true;
+  TICK.push((ms) => {
+    const t = ((ms / ANIM_PERIOD) * 8 + ph) * Math.PI * 2;
+    bg.position.y = 0.06 + Math.sin(t) * 0.04;
+    bg.rotation.z = Math.sin(t + 0.7) * 0.032;
+    bg.rotation.x = Math.cos(t) * 0.022;
+  });
+}
+ferryBoat(-8.6, 14.6, 0.28, 0.0);
+ferryBoat(9.2, 15.2, -0.35, 0.45);
+
+// 16 盏江面漂浮莲花河灯 (Floating lotus river lanterns across Yangtze)
+{
+  const petalM = mat("#C85A6E"), coreM = hdrBasic("#FFB94E", 1.15);
+  const coords = [
+    [-16.5, 16.2], [-14.2, 20.4], [-9.4, 19.6], [-6.8, 17.2], [-4.5, 22.8], [-2.2, 18.4],
+    [1.6, 20.6], [4.2, 17.0], [6.5, 21.8], [9.2, 18.8], [13.5, 21.2], [16.2, 15.8],
+    [-18.2, 22.0], [18.4, 22.4], [-0.4, 24.5], [14.8, 24.2]
+  ];
+  coords.forEach(([lx, lz], i) => {
+    const ph = (i * 0.23) % 1;
+    const rg = group(() => {
+      const pet = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.14, 8), petalM);
+      pet.rotation.x = Math.PI; pet.position.y = 0.08; G.add(pet);
+      const core = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 6), coreM);
+      core.position.y = 0.14; core.userData.noShadow = true; G.add(core); GLOW.push(core);
+    }, lx, 0.03, lz, i * 0.4);
+    rg.userData.noMerge = true;
+    TICK.push((ms) => {
+      const t = ((ms / ANIM_PERIOD) * 4 + ph) * Math.PI * 2;
+      rg.position.y = 0.03 + Math.sin(t) * 0.025;
+      rg.rotation.y = i * 0.4 + Math.sin(t * 0.5) * 0.15;
+    });
+  });
+}
+plane(15.6, 15.6, flagM, 0, FOOT_Y, 1.6);
+for (const sx of [-1, 1]) {
+  box(10.0, FOOT_Y + 0.5, 0.9, stoneWallM, sx * 7.8, FOOT_Y * 0.5, 9.2);
+  box(10.0, 0.24, 1.05, mat(C.stoneLight), sx * 7.8, FOOT_Y + 0.02, 9.2);
+}
+for (let i = 0; i < 9; i++) {
+  const sy = 0.28 + i * 0.28;
+  box(5.2, sy, 0.44, i % 2 ? mat(C.stone) : mat(C.stoneLight), 0, sy * 0.5, 10.0 - i * 0.38);
+}
+
+// 奈何桥 (Three-Arch Stone Bridge)
+group(() => {
+  const stoneM = mat(C.stone), lightM = mat(C.stoneLight), darkM = mat(C.stoneDark), mossM = mat("#233A38");
+  const W_BR = 16.4, THICK = 2.3;
+  const s = new THREE.Shape();
+  s.moveTo(-W_BR / 2, 0); s.lineTo(-6.5, 0); s.absarc(-5.2, 0.2, 1.3, Math.PI, 0, true);
+  s.lineTo(-2.85, 0); s.absarc(0, 0.12, 2.85, Math.PI, 0, true); s.lineTo(3.9, 0);
+  s.absarc(5.2, 0.2, 1.3, Math.PI, 0, true); s.lineTo(W_BR / 2, 0); s.lineTo(W_BR / 2, 2.25);
+  s.quadraticCurveTo(0, 3.65, -W_BR / 2, 2.25); s.closePath();
+  const geo = new THREE.ExtrudeGeometry(s, { depth: THICK, bevelEnabled: true, bevelSize: 0.05, bevelThickness: 0.05, curveSegments: 24 });
+  geo.translate(0, 0, -THICK / 2); G.add(new THREE.Mesh(geo, stoneM));
+  const archRing = (cx, cy, r) => {
+    for (const sz of [-THICK / 2 - 0.06, THICK / 2 + 0.06]) {
+      const rMesh = new THREE.Mesh(new THREE.RingGeometry(r, r + 0.22, 24, 1, 0, Math.PI), lightM);
+      rMesh.position.set(cx, cy, sz); if (sz < 0) rMesh.rotation.y = Math.PI; G.add(rMesh);
+    }
+  };
+  archRing(0, 0.12, 2.85); archRing(-5.2, 0.2, 1.3); archRing(5.2, 0.2, 1.3);
+  for (const px of [-7.35, -3.35, 3.35, 7.35]) { box(1.05, 0.45, THICK + 0.3, darkM, px, 0.22, 0); box(1.1, 0.16, THICK + 0.34, mossM, px, 0.46, 0); }
+  for (const sz of [-THICK / 2 + 0.18, THICK / 2 - 0.18]) {
+    for (let i = 0; i <= 10; i++) {
+      const x = -7.6 + i * 1.52, archY = 2.25 + 0.7 * (1 - (x / (W_BR / 2)) ** 2);
+      box(0.24, 0.65, 0.24, lightM, x, archY + 0.32, sz);
+      if (i < 10) { const nx = x + 0.76, ny = 2.25 + 0.7 * (1 - (nx / (W_BR / 2)) ** 2); box(1.28, 0.14, 0.14, stoneM, nx, ny + 0.56, sz); box(1.28, 0.28, 0.08, darkM, nx, ny + 0.28, sz); }
+      if (i % 2 === 0) group(() => {
+        rb(0.32, 0.24, 0.32, 0.05, lightM, 0, 0.12, 0); rb(0.2, 0.24, 0.26, 0.06, stoneM, 0, 0.34, 0);
+        const hd = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), lightM); hd.position.set(0, 0.5, 0.06); G.add(hd);
+        for (const sx of [-0.08, 0.08]) box(0.05, 0.1, 0.06, lightM, sx, 0.61, 0.04);
+      }, x, archY + 0.65, sz);
+    }
+  }
+  const st = plaque("奈何桥", 0.56, 1.45, 0.18, "#333D52", "#E8D39B", "#6D7994", { vert: true, cw: 160, ch: 400, fs: 105 });
+  st.position.set(8.0, 3.35, 0.2); G.add(st); box(0.8, 0.4, 0.5, darkM, 8.0, 2.45, 0.2);
+}, 0, 0, 12.8);
+
+// Folk Nuo-mask Ghost Face texture generator (傩面鬼脸 / 吞口贴图)
+function ghostFaceTex(variant = 0) {
+  return canvasT(256, 256, (g, w, h) => {
+    const cx = w / 2, cy = h / 2;
+    g.fillStyle = variant === 0 ? "#1D2638" : "#2E1519"; g.fillRect(0, 0, w, h);
+    g.fillStyle = variant === 0 ? "#7E231D" : "#25484A";
+    g.beginPath(); g.arc(cx, cy + 8, 102, 0, Math.PI * 2); g.fill();
+    g.lineWidth = 10; g.strokeStyle = "#D49B3E"; g.stroke();
+    /* twin jagged horns */
+    g.fillStyle = "#CBD1DC";
+    for (const sx of [-1, 1]) {
+      g.beginPath(); g.moveTo(cx + sx * 42, cy - 68); g.lineTo(cx + sx * 86, cy - 116); g.lineTo(cx + sx * 66, cy - 48); g.closePath(); g.fill();
+    }
+    /* fierce flame brows */
+    g.strokeStyle = "#FFB347"; g.lineWidth = 11;
+    for (const sx of [-1, 1]) {
+      g.beginPath(); g.moveTo(cx + sx * 16, cy - 22); g.lineTo(cx + sx * 76, cy - 52); g.stroke();
+    }
+    /* bulging glowing cyan eyes */
+    for (const sx of [-1, 1]) {
+      g.fillStyle = "#111622"; g.beginPath(); g.arc(cx + sx * 42, cy - 12, 24, 0, Math.PI * 2); g.fill();
+      g.fillStyle = "#2EF2D6"; g.beginPath(); g.arc(cx + sx * 42, cy - 12, 15, 0, Math.PI * 2); g.fill();
+      g.fillStyle = "#111622"; g.beginPath(); g.arc(cx + sx * 42, cy - 12, 6, 0, Math.PI * 2); g.fill();
+    }
+    /* broad nose */
+    g.fillStyle = variant === 0 ? "#A8362B" : "#376468";
+    g.beginPath(); g.moveTo(cx, cy - 8); g.lineTo(cx - 22, cy + 28); g.lineTo(cx + 22, cy + 28); g.closePath(); g.fill();
+    /* roaring mouth with upper/lower fangs */
+    g.fillStyle = "#16090B";
+    g.beginPath(); g.roundRect(cx - 62, cy + 36, 124, 48, 14); g.fill();
+    g.strokeStyle = "#FF6E42"; g.lineWidth = 5; g.stroke();
+    g.fillStyle = "#EDE6D6";
+    for (const fx of [-46, -24, 0, 24, 46]) {
+      g.beginPath(); g.moveTo(cx + fx - 8, cy + 36); g.lineTo(cx + fx + 8, cy + 36); g.lineTo(cx + fx, cy + 58); g.closePath(); g.fill();
+      g.beginPath(); g.moveTo(cx + fx - 7, cy + 84); g.lineTo(cx + fx + 7, cy + 84); g.lineTo(cx + fx, cy + 64); g.closePath(); g.fill();
+    }
+  });
+}
+
+// 孟婆茶肆 (Typology 4: Open-sided roadside Chuandou tea shed at Foot left)
+group(() => {
+  const tim = mat(C.timber), dark = mat(C.timberDark);
+  box(4.6, 0.6, 4.0, stoneWallM, 0, -0.2, 0);
+  box(4.4, 0.22, 3.8, mat(C.timberMid), 0, 0.11, 0);
+  for (const [cx, cz] of [[-1.8, -1.5], [1.8, -1.5], [-1.8, 1.5], [1.8, 1.5]]) cyl(0.1, 0.11, 3.0, tim, cx, 1.5, cz, 10);
+  chineseRoof(4.9, 4.2, 1.15, { x: 0, y: 2.95, z: 0, tile: C.roofTile, ridge: C.roofRidge });
+  const lb = plaque("孟婆茶肆", 0.68, 1.7, 0.22, "#F5A230", "#22100C", "#7A2018", { vert: true, cw: 192, ch: 460, fs: 112, glow: true, mult: 1.05 });
+  lb.position.set(2.1, 2.05, 1.4); lb.rotation.y = 0.25; G.add(lb);
+  box(2.5, 0.9, 0.8, dark, -0.3, 0.55, 0.4);
+  lathe([[0, 0], [0.42, 0.05], [0.54, 0.38], [0.44, 0.62], [0.52, 0.68], [0.44, 0.68], [0.35, 0.35], [0, 0.35]], mat("#242834"), 0.35, 0.95, 0.45, 16);
+  mengPo({ x: 0.32, y: 0.20, z: -0.36, ry: 0.15, s: 1.05 });
+  for (let i = 0; i < 4; i++) cyl(0.11, 0.06, 0.09, mat("#C79A5B"), -1.1 + i * 0.32, 1.04, 0.45, 10);
+  lantern(1.5, 2.4, 1.65, { r: 0.26, h: 0.44, color: "#FF9436", cone: true, coneColor: "#FFAD4A", coneR: 1.2, coneH: 2.8, coneOp: 0.055, cord: 0.45, mult: 1.25 });
+  for (let i = 0; i < 6; i++) {
+    const sm = new THREE.Mesh(new THREE.SphereGeometry(0.16 + i * 0.03, 10, 8), new THREE.MeshBasicMaterial({ color: "#9CC5D9", transparent: true, opacity: 0.22 - i * 0.025, depthWrite: false }));
+    sm.position.set(0.35, 1.7 + i * 0.28, 0.45); sm.userData.noShadow = true; sm.userData.noMerge = true; G.add(sm); NOINK.push(sm);
+    const ph = i / 6;
+    TICK.push((ms) => { const f = ((ms / ANIM_PERIOD) * 4 + ph) % 1; sm.position.y = 1.68 + f * 1.45; sm.position.x = 0.35 + Math.sin(f * Math.PI * 2 + i) * 0.14; sm.scale.setScalar(0.6 + f * 0.9); });
+  }
+}, -8.8, FOOT_Y, 7.2, 0.26);
+/* Tea drinkers & bridge strollers around 孟婆茶肆 and Naihe Bridge (merged static crowd) */
+folkCrowdFigure("scholar",  { x: -9.6, y: FOOT_Y, z: 8.8,  ry: 0.45, beard: true, s: 0.92 });
+folkCrowdFigure("lady",     { x: -7.6, y: FOOT_Y, z: 9.2,  ry: -0.35, umb: "#3A4E6A", s: 0.92 });
+folkCrowdFigure("traveler", { x: -6.2, y: FOOT_Y, z: 8.4,  ry: -0.60, s: 0.95 });
+/* Animated tea-drinking soul extending bowl to receive & tilting head to drink on Bridge hold */
+{
+  const drkG = group(() => {
+    sculptLatheRobe(0.21, 0.19, 0.31, 1.12, mat("#38445A"), { sashM: mat("#7A201A"), collarM: mat("#D4DAE4") });
+    const headPivot = group(() => {
+      sculptOvalHead(mat("#C9AF94"), 0.08, { r: 0.145, browAng: -0.15 });
+      box(0.22, 0.15, 0.22, mat("#161924"), 0, 0.24, -0.01);
+    }, 0, 1.26, 0);
+    const armR = group(() => {
+      const [hX, hY, hZ] = sculptWideArm(1, 0, mat("#38445A"), mat("#C9AF94"), { rSh: 0.20, pitch: 0.32, yaw: 0.28, rCuff: 0.10 });
+      cyl(0.085, 0.045, 0.075, mat("#C79A5B"), hX, hY + 0.05, hZ + 0.05, 8);
+    }, 0, 1.14, 0);
+    const armL = group(() => {
+      sculptWideArm(-1, 0, mat("#38445A"), mat("#C9AF94"), { rSh: 0.20, pitch: 0.28, yaw: 0.32, rCuff: 0.10 });
+    }, 0, 1.14, 0);
+    TICK.push((ms) => {
+      const trg = camTrigger(ms, 6200, 13000, 800);
+      const cyc = Math.sin((ms / ANIM_PERIOD) * 16 * Math.PI * 2);
+      const sip = Math.max(0, cyc) * trg;
+      const reach = Math.max(0, -cyc) * trg;
+      armR.rotation.x = -0.15 * reach - 0.65 * sip;
+      armL.rotation.x = -0.22 * reach - 0.15 * sip;
+      headPivot.rotation.x = 0.08 * reach - 0.34 * sip;
+    });
+  }, -7.9, FOOT_Y, 7.6, -0.45);
+  drkG.userData.noMerge = true;
+}
+folkCrowdFigure("lady",     { x: -2.4, y: 2.88,   z: 12.8, ry: 0.25, umb: "#922822", s: 0.94 });
+folkCrowdFigure("scholar",  { x:  2.8, y: 2.85,   z: 12.8, ry: -0.32, s: 0.94 });
+/* Crimson Spider Lilies (彼岸花 / 曼陀罗华) lining Yellow Springs approaches */
+for (const [lx, ly, lz, n] of [
+  [-6.8, FOOT_Y, 10.2, 6], [6.4, FOOT_Y, 10.1, 6], [-3.8, 3.0, -5.8, 5], [2.4, 3.4, -6.2, 5],
+  [-5.2, 5.2, -10.5, 6], [0.2, 7.2, -14.8, 5], [-2.2, 9.2, -18.5, 6], [4.6, 10.61, -20.2, 7], [-1.4, 10.61, -20.0, 7]
+]) spiderLilyCluster(lx, ly, lz, n);
+
+// Typology 3a: 木构四柱三间重檐大牌坊 ("鬼国神宫 / 幽都" at Z = +2.2, slightly offset/angled organically)
+group(() => {
+  const red = mat(C.vermilionBright), redDark = mat(C.vermilion), drumM = mat(C.stoneLight);
+  const xs = [-5.8, -2.05, 2.05, 5.8], colH = [4.9, 6.5, 6.5, 4.9];
+  xs.forEach((cx, i) => {
+    box(0.88, 0.48, 0.88, mat(C.stone), cx, 0.24, 0);
+    cyl(0.36, 0.42, 0.36, drumM, cx, 0.62, 0, 16);
+    for (const sz of [-0.48, 0.48]) { const dr = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.22, 16), drumM); dr.rotation.z = Math.PI / 2; dr.position.set(cx, 0.44, sz); G.add(dr); }
+    cyl(0.24, 0.28, colH[i], red, cx, 0.72 + colH[i] / 2, 0, 18);
+  });
+  box(4.2, 0.42, 0.38, redDark, 0, 4.95, 0); box(4.2, 0.46, 0.44, red, 0, 5.95, 0); box(12.4, 0.32, 0.36, redDark, 0, 4.55, 0);
+  for (const cx of [-2.05, -0.7, 0.7, 2.05]) dougong(cx, 6.28, 0, 1.0);
+  for (const cx of [-5.8, -3.9, 3.9, 5.8]) dougong(cx, 4.72, 0, 0.85);
+  chineseRoof(5.6, 2.7, 1.25, { x: 0, y: 6.48, z: 0, tile: C.roofTile, ridge: C.roofRidge });
+  box(4.4, 0.9, 1.25, redDark, 0, 7.35, 0);
+  chineseRoof(5.0, 2.2, 1.15, { x: 0, y: 7.78, z: 0, tile: C.roofTile, ridge: C.roofRidge, finial: true });
+  for (const sx of [-1, 1]) {
+    chineseRoof(3.9, 2.1, 0.95, { x: sx * 4.08, y: 4.95, z: 0, tile: C.roofTile, ridge: C.roofRidge });
+    box(2.9, 0.5, 0.85, redDark, sx * 4.08, 5.56, 0);
+    chineseRoof(3.4, 1.8, 0.88, { x: sx * 4.08, y: 5.76, z: 0, tile: C.roofTile, ridge: C.roofRidge });
+  }
+  const topPlaque = plaque("鬼国神宫", 2.9, 0.88, 0.18, "#8A1B19", "#FFE184", "#D8A642", { cw: 640, ch: 210, fs: 122, glow: true, mult: 1.04 });
+  topPlaque.position.set(0, 7.35, 0.68); G.add(topPlaque);
+  const midPlaque = plaque("幽  都", 2.4, 0.74, 0.16, "#1B1214", "#FFD56B", "#C9933B", { cw: 512, ch: 180, fs: 110, glow: true, mult: 1.05 });
+  midPlaque.position.set(0, 5.45, 0.25); G.add(midPlaque);
+  for (const [sx, txt] of [[-1, "丰都名山"], [1, "平都胜境"]]) {
+    const sp = plaque(txt, 2.1, 0.54, 0.14, "#1C1416", "#F7CA63", "#9E2A24", { cw: 440, ch: 140, fs: 76, glow: true, mult: 1.0 });
+    sp.position.set(sx * 3.92, 5.56, 0.45); G.add(sp);
+  }
+  lantern(0, 4.1, 0.18, { r: 0.4, h: 0.64, cord: 0.35, cone: true, coneR: 2.0, coneH: 4.0, coneOp: 0.08, mult: 1.32 });
+  for (const sx of [-1, 1]) {
+    lantern(sx * 3.92, 3.98, 0.15, { r: 0.32, h: 0.52, cord: 0.32, cone: true, coneR: 1.5, coneH: 3.7, coneOp: 0.065, mult: 1.28 });
+    lantern(sx * 5.9, 4.3, 0.45, { r: 0.26, h: 0.44, cord: 0.28, mult: 1.25 });
+  }
+}, 0.2, FOOT_Y, 2.1, -0.04);
+
+// ---------- TIER 2: 盘山曲径石阶、悬空栈道与山腰差异化建筑群 ----------
+// 1) Winding S-curve Pilgrimage Stone Trail (盘山曲径石阶: Foot 0 -> Left -3.4 -> Ghost Gate +2.0 -> Summit -0.4)
+{
+  const st = mat(C.stone), stL = mat(C.stoneLight), stD = mat(C.stoneDark);
+  /* Flight 1: curves left (X: 0 -> -3.4, Z: -5.6 -> -12.8, Y: 2.6 -> 6.6) */
+  for (let i = 0; i < 12; i++) {
+    const u = i / 11, x = -3.4 * smoothstep(0, 1, u), z = -5.6 - u * 7.2, y = 2.6 + (i + 1) * 0.33;
+    box(5.6, y - 1.0, 0.85, i % 2 ? st : stL, x, (y + 1.0) * 0.5, z, 0.32);
+    if (i % 4 === 0) lantern(x - 2.4, y + 0.85, z, { r: 0.16, h: 0.26, color: "#FF9236", cord: 0.15, mult: 1.28 });
+  }
+  /* Mid-Left Resting Terrace (Y = 6.6, X = -3.4, Z = -13.5) */
+  box(8.8, 5.2, 4.4, stoneWallM, -3.4, 6.6 - 2.6, -13.5);
+  box(7.8, 3.6, 3.4, stoneWallM, -3.4, 6.6 - 1.8, -13.5);
+  plane(7.8, 3.4, flagM, -3.4, 6.61, -13.5);
+
+  /* Flight 2: switchbacks right up to Ghost Gate Pass (X: -3.2 -> +2.0, Z: -14.8 -> -20.5, Y: 6.6 -> 10.6) */
+  for (let i = 0; i < 11; i++) {
+    const u = i / 10, x = -3.2 + 5.2 * smoothstep(0, 1, u), z = -14.8 - u * 5.6, y = 6.6 + (i + 1) * 0.36;
+    box(5.4, 3.4, 0.85, i % 2 ? st : stL, x, y - 1.7, z, -0.45);
+    if (i % 3 === 0) {
+      box(0.22, 0.72, 0.22, stL, x + 2.3, y + 0.36, z);
+      lantern(x + 2.3, y + 0.9, z, { r: 0.15, h: 0.25, color: C.ghostCyan, mult: 1.32 });
+    }
+  }
+  /* Mid-Right Ghost Gate Terrace (鬼门关台, X = +2.0, Z = -21.2, Y = 10.6) */
+  box(9.6, 4.2, 3.8, stoneWallM, 2.0, 10.6 - 2.1, -21.2);
+  plane(9.6, 3.8, flagM, 2.0, 10.61, -21.2);
+
+  /* Flight 3: sweeps smoothly back toward Summit Tianzi Hall (X: +2.0 -> -0.5, Z: -23.0 -> -39.0, carved above terrainH!) */
+  for (let i = 0; i < 22; i++) {
+    const u = i / 21, x = 2.0 - 2.5 * smoothstep(0, 1, u), z = -23.0 - u * 16.0, y = Math.max(10.6 + (i + 1) * 0.354, terrainH(x, z) + 0.32);
+    box(6.4, 3.6, 0.86, i % 2 ? st : stL, x, y - 1.8, z, 0.15);
+    for (const sx of [-1, 1]) box(0.28, 0.48, 0.86, stD, x + sx * 3.05, y + 0.24, z, 0.15);
+    if (i % 4 === 0) for (const sx of [-2.85, 2.85]) {
+      box(0.24, 0.82, 0.24, stD, x + sx, y + 0.42, z);
+      lantern(x + sx, y + 0.98, z, { r: 0.16, h: 0.26, color: C.lanternRed, mult: 1.14 });
+    }
+  }
+}
+
+// =========================================================================
+// SHARED SCULPTED CHINESE WOODBLOCK FIGURE HELPERS & CROWD ARCHETYPES
+// =========================================================================
+function sculptLatheRobe(rTop, rWaist, rHem, h, robeM, o = {}) {
+  const y0 = o.y0 ?? 0.08;
+  const rSh = o.rShoulder ?? rTop * 1.18, rHip = rWaist * 1.16, shH = y0 + h * 0.88, topH = y0 + h;
+  const pts = [
+    [0.02, y0], [rHem, y0], [rHem * 0.88, y0 + h * 0.28], [rHip, y0 + h * 0.48],
+    [rWaist, y0 + h * 0.64], [rSh, shH], [rTop * 0.72, topH], [0.02, topH]
+  ];
+  lathe(pts, robeM, 0, 0, 0, o.seg || 14);
+  if (o.boots !== false) {
+    const bootM = o.bootM || mat("#181B24"), bx = o.bootSpan || rHem * 0.38;
+    for (const sx of [-1, 1]) box(0.11, 0.12, 0.19, bootM, sx * bx, 0.06, 0.04, sx * 0.12);
+  }
+  if (o.sashM) {
+    cyl(rWaist * 1.04, rWaist * 1.07, 0.11, o.sashM, 0, y0 + h * 0.64, 0, 12);
+    if (o.sashDrop) box(0.09, o.sashDrop, 0.05, o.sashM, o.sashX || 0.08, y0 + h * 0.64 - o.sashDrop * 0.5, rWaist * 0.96, 0, -0.08, 0);
+  }
+  if (o.collarM) {
+    put(new THREE.Mesh(new THREE.TorusGeometry(rTop * 0.74, 0.028, 6, 14), o.collarM), 0, topH - 0.02, 0.01, Math.PI * 0.5 + 0.10);
+  }
+}
+
+function sculptWideArm(sx, ySh, sleeveM, handM, o = {}) {
+  const rSh = o.rSh || 0.24, upperL = o.upperL || 0.28, foreL = o.foreL || 0.28;
+  const rUp = o.rUp || 0.080, rCuff = o.rCuff || 0.110;
+  const pitch = o.pitch ?? 0.45, yaw = o.yaw ?? 0.24, out = o.out ?? 0.28;
+  put(new THREE.Mesh(new THREE.SphereGeometry(rUp * 1.06, 8, 6), sleeveM), sx * rSh, ySh, o.shZ || 0.01);
+  const elX = sx * (rSh + Math.sin(out) * upperL * 0.85);
+  const elY = ySh - Math.cos(out) * upperL * 0.82, elZ = o.elZ ?? 0.07;
+  put(new THREE.Mesh(new THREE.CylinderGeometry(rUp, rUp * 1.10, upperL, 9), sleeveM), (sx * rSh + elX) * 0.5, (ySh + elY) * 0.5, elZ * 0.5, -0.22, 0, sx * out);
+  const hX = elX - sx * Math.sin(yaw) * foreL * 0.74;
+  const hY = elY + Math.sin(pitch) * foreL * 0.85;
+  const hZ = elZ + Math.cos(pitch) * Math.cos(yaw * 0.5) * foreL * 0.86;
+  put(new THREE.Mesh(new THREE.CylinderGeometry(rUp * 1.02, rCuff, foreL * 0.92, 10), sleeveM), (elX + hX) * 0.5, (elY + hY) * 0.5, (elZ + hZ) * 0.5, Math.PI * 0.5 - pitch, 0, sx * -yaw);
+  const cuffCap = new THREE.Mesh(new THREE.SphereGeometry(rCuff * 0.96, 8, 6), sleeveM);
+  cuffCap.scale.set(1, 0.55, 1);
+  put(cuffCap, elX + (hX - elX) * 0.90, elY + (hY - elY) * 0.90, elZ + (hZ - elZ) * 0.90, Math.PI * 0.5 - pitch, 0, sx * -yaw);
+  put(new THREE.Mesh(new THREE.SphereGeometry(o.handR || 0.052, 8, 6), handM), hX, hY, hZ);
+  return [hX, hY, hZ];
+}
+
+function sculptOvalHead(skinM, y, o = {}) {
+  const r = o.r || 0.165, hairM = o.hairM || mat("#151822");
+  const cr = new THREE.Mesh(new THREE.SphereGeometry(r, 14, 12), skinM);
+  cr.scale.set(o.sx || 0.92, o.sy || 1.08, o.sz || 0.96); put(cr, 0, y, 0);
+  const jaw = new THREE.Mesh(new THREE.SphereGeometry(r * 0.66, 10, 8), skinM);
+  jaw.scale.set(0.95, 0.82, 0.92); put(jaw, 0, y - r * 0.42, r * 0.24);
+  for (const sx of [-1, 1]) {
+    const ear = new THREE.Mesh(new THREE.SphereGeometry(r * 0.22, 6, 5), skinM);
+    ear.scale.set(0.45, 1.05, 0.72); put(ear, sx * r * 0.92, y - r * 0.04, -r * 0.06);
+  }
+  const fz = r * 0.88;
+  put(new THREE.Mesh(new THREE.ConeGeometry(r * 0.16, r * 0.44, 5), o.noseM || skinM), 0, y - r * 0.06, fz + r * 0.06, 0.24, 0, 0);
+  const browM = o.browM || hairM, eyeM = o.eyeM || mat("#12151E"), eyeScM = mat("#D4DAE4");
+  for (const sx of [-1, 1]) {
+    if (o.crescentEyes) {
+      box(r * 0.42, r * 0.10, r * 0.12, browM, sx * r * 0.34, y + r * 0.12, fz, 0, 0, sx * -0.24);
+      box(r * 0.34, r * 0.08, r * 0.12, eyeM, sx * r * 0.34, y + r * 0.02, fz + 0.01, 0, 0, sx * 0.18);
+    } else {
+      box(r * 0.42, r * 0.11, r * 0.12, browM, sx * r * 0.34, y + r * 0.24, fz, 0, 0, sx * (o.browAng ?? -0.22));
+      if (!o.glowEyeC) {
+        const sc = new THREE.Mesh(new THREE.SphereGeometry(r * 0.14, 7, 5), eyeScM);
+        sc.scale.set(1.1, 0.85, 0.6); put(sc, sx * r * 0.33, y + r * 0.06, fz);
+        put(new THREE.Mesh(new THREE.SphereGeometry(r * 0.08, 6, 5), eyeM), sx * r * 0.33, y + r * 0.06, fz + r * 0.08);
+      } else {
+        const ge = new THREE.Mesh(new THREE.SphereGeometry(r * 0.15, 8, 6), hdrBasic(o.glowEyeC, 1.06));
+        ge.userData.noShadow = true; put(ge, sx * r * 0.35, y + r * 0.08, fz + r * 0.03); GLOW.push(ge);
+      }
+    }
+    if (o.blush) {
+      const bl = new THREE.Mesh(new THREE.SphereGeometry(r * 0.22, 7, 5), mat("#C86C6E"));
+      bl.scale.set(1, 0.7, 0.4); put(bl, sx * r * 0.48, y - r * 0.14, fz * 0.86);
+    }
+  }
+  box(r * (o.mouthW || 0.42), r * 0.10, r * 0.12, o.mouthM || mat("#5E2220"), 0, y - r * 0.38, fz * 0.94);
+  if (o.beard) {
+    tube([[0, y - r * 0.45, fz * 0.88], [0, y - r * 0.95, fz * 0.96], [0, y - r * 1.45, fz * 0.85]], r * 0.12, hairM, 8);
+    for (const sx of [-1, 1]) tube([[sx * r * 0.18, y - r * 0.34, fz * 0.88], [sx * r * 0.34, y - r * 0.48, fz * 0.92]], r * 0.075, hairM, 6);
+  }
+  if (o.bun) {
+    put(new THREE.Mesh(new THREE.SphereGeometry(r * 1.02, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.56), hairM), 0, y + r * 0.08, -r * 0.04, -0.22, 0, 0);
+    if (o.bun === "top") put(new THREE.Mesh(new THREE.SphereGeometry(r * 0.42, 8, 6), hairM), 0, y + r * 1.05, -r * 0.32);
+    else if (o.bun === "twin") for (const sx of [-1, 1]) put(new THREE.Mesh(new THREE.SphereGeometry(r * 0.36, 8, 6), hairM), sx * r * 0.96, y + r * 0.72, -r * 0.1);
+  }
+}
+
+function spiderLilyCluster(x, y, z, n = 5) {
+  const stemM = mat("#2A3D32"), bulbM = hdrBasic("#D82634", 1.02);
+  group(() => {
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + x * 0.3;
+      const dx = Math.cos(a) * (0.08 + (i % 3) * 0.08), dz = Math.sin(a) * (0.08 + (i % 2) * 0.08);
+      const h = 0.34 + (i % 3) * 0.08;
+      cyl(0.009, 0.011, h, stemM, dx, h * 0.5, dz, 5);
+      for (let p = 0; p < 5; p++) {
+        const pa = p * (Math.PI * 2 / 5) + a;
+        const pt = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.012, 0.13), bulbM);
+        pt.position.set(dx + Math.cos(pa) * 0.055, h + 0.02, dz + Math.sin(pa) * 0.055);
+        pt.rotation.y = -pa; pt.rotation.x = -0.42; pt.userData.noShadow = true;
+        G.add(pt); GLOW.push(pt);
+      }
+    }
+  }, x, y, z);
+}
+
+function mengPo(o = {}) {
+  const dressM = mat("#6E5438"), apronM = mat("#26344C"), skinM = mat("#C4A586"), hairM = mat("#8C96A8"), woodM = mat("#4A2B1C");
+  const g = group(() => {
+    sculptLatheRobe(0.24, 0.22, 0.36, 1.12, dressM, { rShoulder: 0.28, sashM: apronM, sashDrop: 0.34, collarM: apronM });
+    box(0.28, 0.56, 0.06, apronM, 0, 0.52, 0.25, 0, -0.1);
+    let _ladlePivot, _drop;
+    const lean = group(() => {
+      sculptOvalHead(skinM, 1.34, { r: 0.155, hairM, crescentEyes: true, mouthW: 0.34, bun: "top" });
+      box(0.28, 0.025, 0.025, mat("#369E86"), 0.05, 1.48, -0.05, 0, 0, 0.18);
+      _ladlePivot = group(() => {
+        const [hlX, hlY, hlZ] = sculptWideArm(-1, 0, dressM, skinM, { rSh: 0.22, pitch: 0.08, yaw: 0.42, rCuff: 0.11, handR: 0.048 });
+        const [hrX, hrY, hrZ] = sculptWideArm(1, 0, dressM, skinM, { rSh: 0.22, pitch: 0.18, yaw: 0.35, rCuff: 0.11, handR: 0.048 });
+        tube([[hrX, hrY + 0.05, hrZ], [(hlX + hrX) * 0.5, hlY - 0.02, hlZ + 0.18], [hlX - 0.12, hlY - 0.24, hlZ + 0.42]], 0.022, woodM, 8);
+        const bowl = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 6, 0, Math.PI * 2, Math.PI * 0.5, Math.PI * 0.5), woodM);
+        put(bowl, hlX - 0.12, hlY - 0.22, hlZ + 0.45);
+        _drop = new THREE.Mesh(new THREE.ConeGeometry(0.03, 0.18, 6), hdrBasic("#42E8CC", 0.92));
+        put(_drop, hlX - 0.14, hlY - 0.38, hlZ + 0.50); _drop.userData.noShadow = true; GLOW.push(_drop); NOINK.push(_drop);
+      }, 0, 1.14, 0);
+    }, 0, 0, 0.05);
+    lean.rotation.x = 0.14;
+    TICK.push((ms) => {
+      const trg = camTrigger(ms, 6200, 13000, 800);
+      const t = (ms / ANIM_PERIOD) * 16 * Math.PI * 2;
+      const scoop = Math.sin(t);
+      const pour = Math.max(0, -scoop) * trg;
+      lean.rotation.y = scoop * (0.14 + 0.26 * trg);
+      lean.rotation.x = 0.14 + Math.cos(t * 2) * (0.04 + 0.10 * trg);
+      _ladlePivot.rotation.x = Math.max(0, scoop) * 0.26 * trg - 0.22 * pour;
+      _ladlePivot.rotation.z = pour * 0.28;
+      _drop.scale.y = 0.15 + pour * 1.4;
+    });
+  }, o.x || 0, o.y || 0, o.z || 0, o.ry || 0);
+  g.scale.setScalar(o.s || 1); g.userData.noMerge = true;
+  return g;
+}
+
+function folkCrowdFigure(kind, o = {}) {
+  const s = o.s || 0.94, skinM = mat(kind === "impGuard" ? (o.skin || "#3A545E") : "#C9AF94");
+  const robeHex = o.robe || (kind === "scholar" ? "#2E465E" : kind === "lady" ? "#7C2A2E" : kind === "traveler" ? "#3A2D28" : kind === "musician" ? "#8E2822" : kind === "paperDoll" ? "#982A24" : "#222A3A");
+  const robeM = mat(robeHex), sashM = mat(o.sash || (kind === "lady" ? "#C29642" : kind === "scholar" ? "#1A2232" : "#7A201A"));
+  let _malletArm, _hornTilt, _headTurn;
+  const g = group(() => {
+    if (kind === "scholar") {
+      sculptLatheRobe(0.22, 0.20, 0.32, 1.18, robeM, { rShoulder: 0.25, sashM, sashDrop: 0.32, collarM: mat("#D4DAE4") });
+      sculptOvalHead(skinM, 1.40, { r: 0.148, browAng: -0.14, beard: o.beard });
+      box(0.22, 0.17, 0.24, mat("#161924"), 0, 1.56, -0.01); box(0.26, 0.04, 0.28, sashM, 0, 1.48, -0.01);
+      sculptWideArm(-1, 1.18, robeM, skinM, { rSh: 0.21, pitch: -0.15, rCuff: 0.12, handR: 0.045 });
+      const [hX, hY, hZ] = sculptWideArm(1, 1.18, robeM, skinM, { rSh: 0.21, pitch: 0.55, yaw: 0.18, rCuff: 0.12, handR: 0.045 });
+      cyl(0.014, 0.016, 0.72, mat(C.timberMid), hX + 0.03, hY + 0.18, hZ + 0.10, 6);
+      lantern(hX + 0.03, hY + 0.42, hZ + 0.22, { r: 0.09, h: 0.16, color: o.lan || "#FF9C3E", cord: 0.10, mult: 1.10 });
+    } else if (kind === "lady") {
+      sculptLatheRobe(0.18, 0.16, 0.34, 1.14, robeM, { rShoulder: 0.21, sashM, sashDrop: 0.35, collarM: mat("#DCE0EA"), bootSpan: 0.08 });
+      sculptOvalHead(mat("#D2BCC0"), 1.34, { r: 0.14, crescentEyes: true, blush: true, bun: "top", mouthW: 0.32, mouthM: mat("#A63234") });
+      sculptWideArm(-1, 1.12, robeM, mat("#D2BCC0"), { rSh: 0.17, pitch: 0.12, yaw: 0.28, rCuff: 0.11, handR: 0.042 });
+      const [hX, hY, hZ] = sculptWideArm(1, 1.14, robeM, mat("#D2BCC0"), { rSh: 0.17, pitch: 0.68, yaw: 0.22, rCuff: 0.11, handR: 0.042 });
+      /* tilted classical oiled-paper umbrella (油纸伞) held cleanly in right hand */
+      const um = group(() => {
+        cyl(0.016, 0.016, 1.05, mat(C.timberMid), 0, 0.48, 0, 6);
+        const cap = new THREE.Mesh(new THREE.ConeGeometry(0.54, 0.22, 8), mat(o.umb || "#922822"));
+        put(cap, 0, 0.96, 0);
+        cyl(0.03, 0.04, 0.08, mat(C.gold), 0, 1.08, 0, 6);
+      }, hX, hY - 0.04, hZ, 0.15);
+      um.rotation.z = -0.22; um.rotation.x = -0.18;
+    } else if (kind === "traveler") {
+      sculptLatheRobe(0.24, 0.22, 0.33, 1.16, robeM, { rShoulder: 0.26, sashM: mat("#1E1918"), sashDrop: 0.24, collarM: mat("#6E5A4C") });
+      sculptOvalHead(skinM, 1.38, { r: 0.15, browAng: -0.18 });
+      put(new THREE.Mesh(new THREE.ConeGeometry(0.36, 0.16, 12), mat("#A88B52")), 0, 1.54, 0);
+      lathe([[0.01, 0], [0.09, 0.04], [0.06, 0.14], [0.08, 0.22], [0.01, 0.24]], mat("#B8893A"), -0.22, 0.68, 0.12, 8);
+      sculptWideArm(-1, 1.15, robeM, skinM, { rSh: 0.22, pitch: -0.10, rCuff: 0.11, handR: 0.045 });
+      const [hX, hY, hZ] = sculptWideArm(1, 1.16, robeM, skinM, { rSh: 0.22, pitch: 0.42, yaw: 0.12, rCuff: 0.11, handR: 0.045 });
+      cyl(0.018, 0.016, 1.48, mat("#6E482C"), hX + 0.03, 0.74, hZ + 0.04, 6);
+    } else if (kind === "musician") {
+      sculptLatheRobe(0.23, 0.21, 0.32, 1.16, robeM, { rShoulder: 0.25, sashM: mat(C.gold), collarM: mat("#DCE0EA") });
+      _headTurn = group(() => {
+        sculptOvalHead(skinM, 0, { r: 0.15, browAng: -0.15 });
+        cyl(0.16, 0.19, 0.10, mat("#161924"), 0, 0.14, 0, 12);
+        const bell = new THREE.Mesh(new THREE.SphereGeometry(0.035, 6, 5), mat(C.gold)); put(bell, 0, 0.21, 0);
+      }, 0, 1.38, 0);
+      if (o.inst === "gong") {
+        const [hlX, hlY, hlZ] = sculptWideArm(-1, 1.16, robeM, skinM, { rSh: 0.21, pitch: 0.75, yaw: 0.32, rCuff: 0.12, handR: 0.045 });
+        const gng = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.21, 0.03, 16), mat("#D49B3E"));
+        put(gng, hlX - 0.04, hlY + 0.04, hlZ + 0.10, Math.PI * 0.5, 0, 0);
+        _malletArm = group(() => {
+          const [hrX, hrY, hrZ] = sculptWideArm(1, 0, robeM, skinM, { rSh: 0.21, pitch: 0.72, yaw: 0.28, rCuff: 0.12, handR: 0.045 });
+          cyl(0.015, 0.015, 0.32, mat(C.timber), hrX, hrY, hrZ + 0.10, 6);
+          put(new THREE.Mesh(new THREE.SphereGeometry(0.038, 6, 5), mat("#B82C26")), hrX, hrY, hrZ + 0.26);
+        }, 0, 1.16, 0);
+      } else {
+        _hornTilt = group(() => {
+          const [hlX, hlY, hlZ] = sculptWideArm(-1, 0, robeM, skinM, { rSh: 0.21, pitch: 0.75, yaw: 0.32, rCuff: 0.12, handR: 0.045 });
+          const [hrX, hrY, hrZ] = sculptWideArm(1, 0, robeM, skinM, { rSh: 0.21, pitch: 0.72, yaw: 0.28, rCuff: 0.12, handR: 0.045 });
+          const suona = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.44, 10), mat("#C89538"));
+          put(suona, (hlX + hrX) * 0.5, hlY + 0.08, hlZ + 0.18, -Math.PI * 0.65, 0, 0);
+        }, 0, 1.16, 0);
+      }
+    } else if (kind === "paperDoll") {
+      const pdSkin = mat("#D2BCC0"), pdRobe = mat(o.robe || "#8C2224");
+      sculptLatheRobe(0.19, 0.17, 0.29, 0.94, pdRobe, { rShoulder: 0.21, sashM: mat("#2B385C"), collarM: mat("#DCE0EA"), y0: 0.06, bootSpan: 0.09 });
+      sculptOvalHead(pdSkin, 1.14, { r: 0.145, crescentEyes: true, blush: true, bun: "twin", mouthW: 0.30, mouthM: mat("#A63234") });
+      sculptWideArm(-1, 0.94, pdRobe, pdSkin, { rSh: 0.18, upperL: 0.22, foreL: 0.22, pitch: 0.10, rCuff: 0.10, handR: 0.04 });
+      const [hX, hY, hZ] = sculptWideArm(1, 0.94, pdRobe, pdSkin, { rSh: 0.18, upperL: 0.22, foreL: 0.22, pitch: 0.65, yaw: 0.22, rCuff: 0.10, handR: 0.04 });
+      cyl(0.015, 0.015, 0.95, mat(C.timber), hX + 0.03, hY + 0.25, hZ + 0.06, 6);
+      lantern(hX + 0.03, hY + 0.52, hZ + 0.18, { r: 0.11, h: 0.18, color: o.lan || C.lanternRed, cord: 0.12, mult: 1.12 });
+    } else {
+      /* impGuard: horned underworld warden */
+      sculptLatheRobe(0.24, 0.21, 0.34, 1.06, robeM, { rShoulder: 0.27, sashM: mat("#7E201A"), collarM: mat("#3A4052") });
+      box(0.30, 0.26, 0.22, mat("#3A4052"), 0, 0.94, 0.12);
+      sculptOvalHead(skinM, 1.28, { r: 0.155, glowEyeC: o.eye || C.ghostCyan, browAng: -0.35, mouthW: 0.52, mouthM: mat("#180A0C") });
+      for (const sx of [-1, 1]) tube([[sx * 0.09, 1.40, 0.02], [sx * 0.18, 1.54, 0.05]], 0.026, mat("#242228"), 6);
+      sculptWideArm(-1, 1.08, robeM, skinM, { rSh: 0.23, pitch: 0.15, rCuff: 0.09, handR: 0.048 });
+      const [hX, hY, hZ] = sculptWideArm(1, 1.08, robeM, skinM, { rSh: 0.23, pitch: 0.52, yaw: 0.12, rCuff: 0.09, handR: 0.048 });
+      cyl(0.020, 0.020, 1.62, mat("#8A94AA"), hX + 0.03, 0.85, hZ + 0.04, 6);
+      box(0.20, 0.04, 0.04, mat("#8A94AA"), hX + 0.03, 1.62, hZ + 0.04);
+      for (const px of [-0.08, 0.08]) put(new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.20, 4), mat("#B8C2D4")), hX + 0.03 + px, 1.72, hZ + 0.04);
+    }
+  }, o.x || 0, o.y || 0, o.z || 0, o.ry || 0);
+  if (_malletArm) g.userData.malletArm = _malletArm;
+  if (_hornTilt) g.userData.hornTilt = _hornTilt;
+  if (_headTurn) g.userData.headTurn = _headTurn;
+  g.scale.setScalar(s);
+  return g;
+}
+
+// 牛头阿傍 & 马面罗刹 (Resculpted Anatomical Underworld Marshals)
+function oxHeadGuard(o = {}) {
+  const skinM = mat("#643428"), ironM = mat("#232838"), brassM = mat(C.gold), hornM = mat("#262228"), stlM = mat("#9EA8BE"), redM = mat("#8A241E");
+  let _oxArm;
+  const g = group(() => {
+    sculptLatheRobe(0.30, 0.26, 0.42, 1.32, ironM, { rShoulder: 0.34, sashM: redM, sashDrop: 0.42, collarM: brassM, bootSpan: 0.16 });
+    put(new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.08, 12), brassM), 0, 1.14, 0.24, Math.PI * 0.5);
+    sculptOvalHead(skinM, 1.62, { r: 0.20, sx: 1.05, sy: 0.96, glowEyeC: "#FFB347", browAng: -0.35, mouthW: 0.56 });
+    rb(0.32, 0.20, 0.30, 0.07, mat("#784234"), 0, 1.52, 0.18);
+    put(new THREE.Mesh(new THREE.TorusGeometry(0.058, 0.016, 6, 12), brassM), 0, 1.47, 0.33);
+    for (const sx of [-1, 1]) {
+      put(new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 6), brassM), sx * 0.34, 1.36, 0.02);
+      tube([[sx * 0.14, 1.76, 0], [sx * 0.36, 1.92, 0.04], [sx * 0.28, 2.16, 0.12]], 0.048, hornM, 8);
+    }
+    _oxArm = group(() => {
+      const [hXL, hYL, hZL] = sculptWideArm(-1, 0, ironM, skinM, { rSh: 0.30, upperL: 0.30, foreL: 0.28, pitch: 0.62, yaw: 0.15, rCuff: 0.095 });
+      cyl(0.025, 0.028, 2.38, stlM, hXL - 0.02, -0.13, hZL, 8);
+      box(0.34, 0.05, 0.05, stlM, hXL - 0.02, 0.96, hZL);
+      for (const px of [-0.14, 0, 0.14]) put(new THREE.Mesh(new THREE.ConeGeometry(0.032, px === 0 ? 0.38 : 0.26, 5), stlM), hXL - 0.02 + px, 1.12 + (px === 0 ? 0.06 : 0), hZL);
+    }, 0, 1.32, 0);
+    sculptWideArm(1, 1.32, ironM, skinM, { rSh: 0.30, upperL: 0.30, foreL: 0.28, pitch: 0.18, yaw: 0.32, rCuff: 0.095 });
+  }, 0, 0, 0);
+  g.userData.weaponArm = _oxArm;
+  g.scale.setScalar(o.s || 1); g.userData.noMerge = true;
+  return g;
+}
+
+function horseFaceGuard(o = {}) {
+  const skinM = mat("#2B3850"), armorM = mat("#1C2232"), redM = mat("#7A1F1B"), maneM = mat("#11141D"), maceM = mat("#646E84"), brassM = mat(C.gold);
+  let _horseArm;
+  const g = group(() => {
+    sculptLatheRobe(0.28, 0.24, 0.38, 1.38, armorM, { rShoulder: 0.31, sashM: redM, sashDrop: 0.40, collarM: brassM, bootSpan: 0.15 });
+    put(new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.08, 12), brassM), 0, 1.20, 0.22, Math.PI * 0.5);
+    sculptOvalHead(skinM, 1.68, { r: 0.18, sx: 0.88, sy: 1.05, glowEyeC: "#2EF2D6", browAng: -0.32 });
+    rb(0.19, 0.18, 0.40, 0.06, skinM, 0, 1.59, 0.22);
+    for (let mi = 0; mi < 4; mi++) box(0.07, 0.14, 0.14, maneM, 0, 1.88 - mi * 0.12, -0.06 - mi * 0.05, 0, -0.3);
+    for (const sx of [-1, 1]) {
+      put(new THREE.Mesh(new THREE.ConeGeometry(0.042, 0.19, 5), skinM), sx * 0.11, 1.90, 0, 0, 0, sx * -0.15);
+      put(new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6), brassM), sx * 0.30, 1.40, 0.02);
+    }
+    sculptWideArm(-1, 1.36, armorM, skinM, { rSh: 0.28, upperL: 0.30, foreL: 0.28, pitch: 0.20, yaw: 0.30, rCuff: 0.095 });
+    _horseArm = group(() => {
+      const [hXR, hYR, hZR] = sculptWideArm(1, 0, armorM, skinM, { rSh: 0.28, upperL: 0.30, foreL: 0.28, pitch: 0.62, yaw: 0.15, rCuff: 0.095 });
+      cyl(0.025, 0.025, 1.72, maceM, hXR + 0.02, -0.30, hZR, 8);
+      cyl(0.08, 0.06, 0.54, mat("#2C3240"), hXR + 0.02, 0.40, hZR, 10);
+      for (let si = 0; si < 6; si++) {
+        const a = si * Math.PI / 3;
+        put(new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.085, 4), mat("#B8C2D4")), hXR + 0.02 + Math.cos(a) * 0.09, 0.40 + (si % 2) * 0.14 - 0.07, hZR + Math.sin(a) * 0.09, 0, 0, -Math.cos(a) * 1.4);
+      }
+    }, 0, 1.36, 0);
+  }, 0, 0, 0);
+  g.userData.weaponArm = _horseArm;
+  g.scale.setScalar(o.s || 1); g.userData.noMerge = true;
+  return g;
+}
+
+// Typology 3b: 石构险关 — 鬼门关 (Hinged studded crimson double doors + X-barrier marshals + glowing 路引 scholar)
+let oxGuardRef, horseGuardRef;
+group(() => {
+  const darkS = mat(C.stoneDark), st = mat(C.stone), red = mat(C.vermilionBright), gold = mat(C.gold);
+  const tunkouTex = ghostFaceTex(0);
+  for (const sx of [-1, 1]) {
+    box(2.4, 4.4, 2.4, stoneWallM, sx * 3.8, 2.2, 0);
+    box(2.6, 0.38, 2.6, st, sx * 3.8, 4.4, 0);
+    cyl(0.2, 0.22, 4.2, red, sx * 2.4, 2.1, 0.95, 12);
+    lantern(sx * 3.8, 3.7, 1.4, { r: 0.25, h: 0.42, color: C.lanternRed, cone: true, coneR: 0.95, coneH: 1.25, coneOp: 0.055, cord: 0.3, mult: 1.3 });
+    const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.66, 0.68, 0.14, 20), darkS);
+    ring.rotation.x = Math.PI / 2; ring.position.set(sx * 3.8, 1.75, 1.18); G.add(ring);
+    const dm = new THREE.Mesh(new THREE.CircleGeometry(0.55, 24), hdrMapBasic(tunkouTex, 0.80));
+    dm.position.set(sx * 3.8, 1.75, 1.26); G.add(dm); GLOW.push(dm);
+  }
+  box(10.0, 1.3, 2.1, darkS, 0, 4.35, 0);
+  chineseRoof(10.8, 3.1, 1.4, { x: 0, y: 4.98, z: 0, tile: C.roofTile, ridge: C.roofRidge, finial: true });
+  const gmp = plaque("鬼门关", 2.7, 0.86, 0.18, "#16141C", "#FFCF6B", "#8A241E", { cw: 540, ch: 180, fs: 112, glow: true, mult: 1.08 });
+  gmp.position.set(0, 4.35, 1.12); G.add(gmp);
+
+  /* 朱漆铜钉鬼门重扉 (hinged crimson gate leaves swinging open during Ghost Gate inspection!) */
+  const doorL = group(() => {
+    box(2.15, 3.65, 0.14, mat("#681816"), 1.08, 1.85, 0);
+    box(2.15, 0.18, 0.18, mat("#1C1518"), 1.08, 0.12, 0);
+    for (let dy = 0.6; dy <= 3.1; dy += 0.62) for (let dx = 0.36; dx <= 1.85; dx += 0.5) {
+      put(new THREE.Mesh(new THREE.SphereGeometry(0.055, 6, 5), gold), dx, dy, 0.08);
+    }
+    put(new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.028, 6, 12), gold), 1.78, 1.75, 0.11);
+  }, -2.20, 0, 0.42);
+  doorL.userData.noMerge = true;
+  const doorR = group(() => {
+    box(2.15, 3.65, 0.14, mat("#681816"), -1.08, 1.85, 0);
+    box(2.15, 0.18, 0.18, mat("#1C1518"), -1.08, 0.12, 0);
+    for (let dy = 0.6; dy <= 3.1; dy += 0.62) for (let dx = 0.36; dx <= 1.85; dx += 0.5) {
+      put(new THREE.Mesh(new THREE.SphereGeometry(0.055, 6, 5), gold), -dx, dy, 0.08);
+    }
+    put(new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.028, 6, 12), gold), -1.78, 1.75, 0.11);
+  }, 2.20, 0, 0.42);
+  doorR.userData.noMerge = true;
+
+  /* 守关牛头马面塑像 */
+  for (const [gx, isOx, gRy] of [[-2.45, true, 0.26], [2.45, false, -0.26]]) {
+    box(1.05, 0.24, 1.05, st, gx, 0.12, 1.6);
+    const gf = isOx ? oxHeadGuard({ s: 1.08 }) : horseFaceGuard({ s: 1.08 });
+    gf.position.set(gx, 0.24, 1.6); gf.rotation.y = gRy; G.add(gf);
+    if (isOx) oxGuardRef = gf; else horseGuardRef = gf;
+  }
+
+  TICK.push((ms) => {
+    const trg = camTrigger(ms, 28600, 34400, 800);
+    const prog = clamp((ms - 29000) / 2200, 0, 1);
+    const openAngle = trg * smoothstep(0.40, 0.96, prog) * 1.12;
+    const crossAmt = trg * (1 - smoothstep(0.36, 0.72, prog));
+    doorL.rotation.y = -openAngle;
+    doorR.rotation.y = openAngle;
+    if (oxGuardRef?.userData.weaponArm) {
+      oxGuardRef.userData.weaponArm.rotation.z = -0.62 * crossAmt + 0.18 * (openAngle / 1.12);
+      oxGuardRef.userData.weaponArm.rotation.x = 0.25 * crossAmt;
+    }
+    if (horseGuardRef?.userData.weaponArm) {
+      horseGuardRef.userData.weaponArm.rotation.z = 0.62 * crossAmt - 0.18 * (openAngle / 1.12);
+      horseGuardRef.userData.weaponArm.rotation.x = 0.25 * crossAmt;
+    }
+  });
+}, 2.0, 10.6, -20.8, -0.18);
+
+// Gate Sentries & Pilgrimage Stairs Static Crowd + Soul Presenting Golden "路引" Pass & Bowing
+folkCrowdFigure("impGuard",  { x: -1.8, y: 10.61, z: -22.2, ry: 0.12, s: 0.96 });
+folkCrowdFigure("impGuard",  { x:  5.4, y: 10.61, z: -22.0, ry: -0.25, eye: "#FFB347", skin: "#5C362C", s: 0.96 });
+{
+  const bowGate = group(() => {
+    sculptLatheRobe(0.21, 0.19, 0.30, 1.12, mat("#2E465E"), { sashM: mat("#1A2232"), collarM: mat("#D4DAE4") });
+    let _passArms;
+    const bowTop = group(() => {
+      sculptOvalHead(mat("#C9AF94"), 1.34, { r: 0.145, browAng: -0.14 });
+      box(0.21, 0.15, 0.22, mat("#161924"), 0, 1.50, -0.01);
+      _passArms = group(() => {
+        const [hlX, hlY, hlZ] = sculptWideArm(-1, 0, mat("#2E465E"), mat("#C9AF94"), { rSh: 0.20, pitch: 0.55, yaw: 0.52, rCuff: 0.10 });
+        const [hrX, hrY, hrZ] = sculptWideArm(1,  0, mat("#2E465E"), mat("#C9AF94"), { rSh: 0.20, pitch: 0.55, yaw: 0.52, rCuff: 0.10 });
+        const luyin = plaque("路引", 0.28, 0.40, 0.04, "#C89538", "#2B1410", "#FFE184", { vert: true, cw: 100, ch: 150, fs: 52, glow: true, mult: 1.05 });
+        luyin.position.set(0, 0.18, Math.max(hlZ, hrZ) + 0.08); G.add(luyin);
+      }, 0, 1.14, 0);
+    }, 0, 0, 0);
+    TICK.push((ms) => {
+      const trg = camTrigger(ms, 28600, 34400, 800);
+      const bowCycle = Math.sin((ms / ANIM_PERIOD) * 16 * Math.PI * 2);
+      bowTop.rotation.x = 0.16 + trg * (0.18 + Math.max(0, bowCycle) * 0.26);
+      _passArms.rotation.x = -0.35 * trg;
+    });
+  }, 0.8, 10.61, -20.5, -0.32);
+  bowGate.userData.noMerge = true;
+}
+folkCrowdFigure("lady",      { x:  3.0, y: 10.61, z: -20.2, ry: -0.18, umb: "#922822", s: 0.92 });
+/* Flight 1 & Flight 2 stairway climbers */
+folkCrowdFigure("lady",      { x: -0.2, y: 3.12,  z: -6.4,  ry: -0.18, umb: "#3A4E6A", s: 0.90 });
+folkCrowdFigure("traveler",  { x: -2.1, y: 4.95,  z: -10.2, ry: 0.22,  s: 0.92 });
+folkCrowdFigure("scholar",   { x: -1.4, y: 7.95,  z: -16.8, ry: 0.35,  lan: "#FFAD48", s: 0.92 });
+folkCrowdFigure("paperDoll", { x:  0.7, y: 9.65,  z: -19.2, ry: 0.15,  lan: C.lanternRed, s: 0.86 });
+/* Flight 3 grand procession ascending Ghost Gate -> Tianzi Summit */
+for (const [fx, fz, fk, fOpt] of [
+  [ 2.8, -24.2, "lady",      { ry: -0.18, umb: "#922822", s: 0.94 }],
+  [ 0.8, -26.8, "scholar",   { ry: 0.10,  lan: "#FF9C3E", beard: true, s: 0.94 }],
+  [ 2.4, -29.5, "traveler",  { ry: -0.22, s: 0.95 }],
+  [ 0.1, -31.8, "paperDoll", { ry: 0.18,  lan: "#FF8A34", s: 0.88 }],
+  [ 1.6, -34.2, "lady",      { ry: -0.12, umb: "#3A4E6A", s: 0.94 }],
+  [ 1.5, -35.8, "traveler",  { ry: -0.18, s: 0.94 }]
+]) {
+  const fu = smoothstep(-23.0, -39.0, fz);
+  const fy = Math.max(10.6 + (fu * 22) * 0.354, terrainH(fx, fz) + 0.34);
+  folkCrowdFigure(fk, { x: fx, y: fy, z: fz, ...fOpt });
+}
+
+// Left Mid-Slope: 悬空木栈道 (Cantilevered Cliff Trestle) + 黄泉客栈 + 哼哈祠 + 歇脚六角亭 + 阴司酒家 + 判官阁
+{
+  const tim = mat(C.timber), timM = mat(C.timberMid);
+  for (let i = 0; i < 6; i++) {
+    const x = -7.8 - Math.sin(i * 0.65) * 1.4 - i * 0.45, y = 5.4 + i * 1.15, z = -6.2 - i * 3.3;
+    group(() => {
+      box(2.5, 0.18, 3.8, timM, 0, 0, 0);
+      box(0.08, 0.72, 3.8, tim, 1.18, 0.42, 0);
+      for (let kz = -1.4; kz <= 1.5; kz += 1.0) {
+        box(0.14, 2.4, 0.14, tim, 0.82, -1.1, kz, 0, 0, -0.58);
+        cyl(0.06, 0.06, 0.85, tim, 1.18, 0.42, kz, 6);
+      }
+      if (i % 2 === 0) lantern(1.18, 1.25, 0, { r: 0.2, h: 0.34, color: "#FF9436", cord: 0.25, mult: 1.28 });
+    }, x, y, z, -0.22 + (i % 2) * 0.12);
+  }
+  /* 黄泉客栈 (Typology 4: L-shaped Chuandou inn at lower-left) */
+  chuandouInn(-8.6, 4.4, -3.8, 0.78, { w: 4.4, d: 3.8, h: 4.5, stiltH: 1.9, banner: "黄泉客栈", bCol: 0, faceCam: true });
+  /* Left trestle walkers & inn patron */
+  folkCrowdFigure("traveler", { x: -8.3, y: 6.64, z: -9.5,  ry: 0.28, s: 0.90 });
+  folkCrowdFigure("lady",     { x: -9.1, y: 7.78, z: -12.8, ry: 0.18, umb: "#922822", s: 0.90 });
+  folkCrowdFigure("scholar",  { x: -7.2, y: 4.45, z: -2.0,  ry: 0.55, lan: "#FFAD48", s: 0.92 });
+  /* 哼哈祠 (Typology 1: Open Sanctuary housing interactive 哈将口喷白气 & 哼将鼻哼青环 + 迎风稳帽行人) */
+  templeHall(-11.4, 6.6, -10.8, 0.42, {
+    w: 5.8, d: 3.8, h: 3.1, bays: 3, courtyard: true, sanctuary: true, title: "哼哈祠",
+    nicheFn: () => {
+      const armorM = mat("#3A3540"), goldM = mat(C.gold);
+      const gusts = [], noseRings = [], genBodies = [];
+      for (const [gx, skinC, robeC, isHa] of [[-0.84, "#B8382B", "#7E201A", true], [0.84, "#3B5E82", "#1F2C44", false]]) {
+        const gg = group(() => {
+          const robeM = mat(robeC), skM = mat(skinC);
+          sculptLatheRobe(0.28, 0.24, 0.38, 1.15, robeM, { rShoulder: 0.31, sashM: goldM, sashDrop: 0.34, collarM: goldM });
+          put(new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.08, 12), armorM), 0, 1.02, 0.21, Math.PI * 0.5);
+          const headTilt = group(() => {
+            sculptOvalHead(skM, 0, { r: 0.175, glowEyeC: "#DCE2EC", browAng: -0.38, mouthW: isHa ? 0.52 : 0.36, mouthM: mat("#16080A") });
+            cyl(0.13, 0.19, 0.18, goldM, 0, 0.18, 0, 8);
+          }, 0, 1.38, 0);
+          for (const sx of [-1, 1]) {
+            put(new THREE.Mesh(new THREE.SphereGeometry(0.10, 8, 6), goldM), sx * 0.30, 1.18, 0.02);
+            if (!isHa) {
+              const nr = new THREE.Mesh(new THREE.TorusGeometry(0.08, 0.022, 6, 14), hdrBasic("#42F6E0", 1.02));
+              nr.position.set(sx * 0.07, 1.34, 0.26); nr.userData.noShadow = true; G.add(nr); NOINK.push(nr); GLOW.push(nr);
+              noseRings.push({ mesh: nr, sx });
+            }
+          }
+          if (isHa) {
+            const gust = new THREE.Mesh(new THREE.ConeGeometry(0.32, 1.65, 10, 1, true), new THREE.MeshBasicMaterial({ color: "#DCF2FF", transparent: true, opacity: 0.35, depthWrite: false, side: THREE.DoubleSide }));
+            gust.rotation.x = -Math.PI * 0.52; gust.position.set(0, 1.32, 0.98);
+            gust.userData.noShadow = true; G.add(gust); NOINK.push(gust);
+            gusts.push(gust);
+          }
+          const actArm = group(() => {
+            const [hX, hY, hZ] = sculptWideArm(isHa ? -1 : 1, 0, robeM, skM, { rSh: 0.27, upperL: 0.26, foreL: 0.26, pitch: 0.62, rCuff: 0.10 });
+            cyl(0.028, 0.028, 1.52, goldM, hX, -0.27, hZ, 8);
+            cyl(0.085, 0.04, 0.28, goldM, hX, 0.47, hZ, 8);
+          }, 0, 1.15, 0);
+          sculptWideArm(isHa ? 1 : -1, 1.15, robeM, skM, { rSh: 0.27, upperL: 0.26, foreL: 0.26, pitch: 0.20, rCuff: 0.10 });
+          genBodies.push({ headTilt, actArm, isHa });
+        }, gx, 0.34, 1.68, isHa ? 0.18 : -0.18);
+        gg.userData.noMerge = true;
+      }
+      /* 祠前被哼哈风震得扶笠后仰的行人 */
+      let hwLean;
+      const hatWalker = group(() => {
+        hwLean = group(() => {
+          sculptLatheRobe(0.22, 0.20, 0.30, 1.05, mat("#3A2D28"), { sashM: mat("#1E1918") });
+          sculptOvalHead(mat("#C9AF94"), 1.26, { r: 0.14 });
+          put(new THREE.Mesh(new THREE.ConeGeometry(0.34, 0.15, 12), mat("#A88B52")), 0, 1.42, 0);
+          sculptWideArm(1, 1.05, mat("#3A2D28"), mat("#C9AF94"), { rSh: 0.20, pitch: 1.28, yaw: 0.38, rCuff: 0.09 });
+          sculptWideArm(-1, 1.05, mat("#3A2D28"), mat("#C9AF94"), { rSh: 0.20, pitch: 0.25, rCuff: 0.09 });
+        }, 0, 0, 0);
+      }, 0.25, 0.28, 2.75, 2.75);
+      hatWalker.userData.noMerge = true;
+
+      TICK.push((ms) => {
+        const trg = camTrigger(ms, 14600, 20000, 800);
+        const p = ((ms / ANIM_PERIOD) * 16) % 1;
+        const pulse = Math.sin(p * Math.PI * 2);
+        genBodies.forEach(({ headTilt, actArm, isHa }) => {
+          const ph = isHa ? Math.max(0, pulse) : Math.max(0, -pulse);
+          headTilt.rotation.x = -0.22 * ph * trg;
+          actArm.rotation.x = -0.35 * ph * trg;
+        });
+        gusts.forEach((gs) => {
+          const b = 0.08 + trg * (0.55 + Math.max(0, pulse) * 0.85);
+          gs.scale.set(0.35 + trg * 0.9, b, 0.35 + trg * 0.9);
+          gs.material.opacity = 0.06 + trg * (0.28 + Math.max(0, pulse) * 0.24);
+        });
+        noseRings.forEach(({ mesh, sx }) => {
+          const u = ((ms / ANIM_PERIOD) * 12) % 1;
+          const sc = 0.25 + trg * (0.6 + u * 2.2);
+          mesh.scale.setScalar(sc);
+          mesh.position.set(sx * (0.07 + trg * u * 0.25), 1.34 - trg * u * 0.08, 0.26 + trg * u * 1.35);
+          mesh.visible = trg > 0.02;
+        });
+        hwLean.rotation.x = -0.05 - trg * (0.18 + Math.abs(pulse) * 0.20);
+      });
+    }
+  });
+  /* 歇脚六角亭 (Typology 5: Open-air Hexagonal Cliff Pavilion along trestle) */
+  cliffPavilion(-8.0, 8.2, -15.6, 0.25, { sides: 6, rad: 2.0, baseH: 4.2, tile: C.roofTile });
+  /* 阴司酒家 (Typology 4: Split-level Chuandou Tavern shifted clear of Ghost King relief) */
+  chuandouInn(-11.2, 9.0, -16.8, 0.50, { w: 4.6, d: 3.8, h: 4.6, stiltH: 2.0, flipL: true, banner: "阴司酒家", bCol: 2, faceCam: true });
+  folkCrowdFigure("traveler", { x: -9.8, y: 11.15, z: -14.5, ry: 0.45, s: 0.88 });
+}
+
+// Right Mid-Slope: 之字形石阶 + 观江石台 + 报恩殿 + 平都茶楼 + 望乡台
+{
+  const st = mat(C.stone), stL = mat(C.stoneLight);
+  for (let i = 0; i < 18; i++) {
+    const sx = 7.4 + (i % 9 < 5 ? i * 0.25 : 2.5 - (i - 5) * 0.12) + Math.floor(i / 6) * 0.9;
+    const sy = 3.2 + i * 0.62, sz = -5.5 - i * 0.96;
+    box(3.3, 3.0, 0.95, i % 2 ? st : stL, sx, sy - 1.5, sz);
+    if (i % 3 === 0) {
+      box(0.24, 0.85, 0.24, stL, sx - 1.45, sy + 0.42, sz);
+      lantern(sx - 1.45, sy + 1.0, sz, { r: 0.16, h: 0.26, color: C.ghostCyan, mult: 1.35 });
+    }
+    if (i === 4 || i === 11) {
+      folkCrowdFigure(i === 4 ? "lady" : "scholar", { x: sx + 0.4, y: sy, z: sz, ry: -0.35, umb: "#922822", s: 0.90 });
+    }
+  }
+  /* 观江石台 (Typology 5: Open-air low cliff viewing terrace) */
+  cliffPavilion(7.8, 4.4, -2.2, -0.35, { sides: 6, rad: 1.9, baseH: 3.4, tile: C.roofBrick });
+  /* 报恩殿 (Typology 1: Mid-right Courtyard Temple) */
+  templeHall(10.6, 6.2, -8.8, -0.36, { w: 6.2, d: 4.0, h: 3.1, bays: 3, courtyard: true, title: "报恩殿" });
+  /* 平都茶楼 (Typology 4: L-shaped Chuandou Teahouse) */
+  chuandouInn(16.6, 7.6, -12.6, -0.64, { w: 4.6, d: 4.0, h: 4.6, stiltH: 2.0, banner: "平都茶楼", bCol: 1, faceCam: true });
+  folkCrowdFigure("scholar", { x: 14.6, y: 9.7, z: -10.8, ry: -0.6, lan: "#FFAD48", s: 0.88 });
+  folkCrowdFigure("lady",    { x: 15.8, y: 9.7, z: -11.4, ry: -0.45, umb: "#3A4E6A", s: 0.88 });
+  /* 望乡台 (Typology 5: Promontory Pavilion + 故乡幻影升起 + 掩袖拭泪与遥指故乡动作) */
+  const wx = cliffPavilion(11.8, 14.2, -23.5, -0.15, { sides: 8, rad: 3.2, baseH: 9.6, doubleEave: true, cauldron: true, title: "望乡台", tile: C.roofGlazed });
+  {
+    let holoMat, beamMat, ladyWipeArm, ladyHd, elderPointArm;
+    const homeIllusion = group(() => {
+      holoMat = new THREE.MeshBasicMaterial({ color: "#FFCE68", transparent: true, opacity: 0.0, depthWrite: false });
+      const hut = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.36, 0.42), holoMat); put(hut, 0, 0.18, 0); hut.userData.noShadow = true;
+      const rf = new THREE.Mesh(new THREE.ConeGeometry(0.46, 0.28, 4), holoMat); rf.rotation.y = Math.PI * 0.25; put(rf, 0, 0.48, 0); rf.userData.noShadow = true;
+      const mn = new THREE.Mesh(new THREE.CircleGeometry(0.18, 16), holoMat); put(mn, -0.35, 0.65, -0.12); mn.userData.noShadow = true;
+      beamMat = new THREE.MeshBasicMaterial({ color: "#FFD87A", transparent: true, opacity: 0.0, depthWrite: false, side: THREE.DoubleSide });
+      const rBeam = new THREE.Mesh(new THREE.ConeGeometry(0.56, 1.25, 14, 1, true), beamMat);
+      put(rBeam, 0, 0.2, 0); rBeam.userData.noShadow = true;
+    }, 11.8, 15.1, -23.5);
+    homeIllusion.traverse((o) => { if (o.isMesh) NOINK.push(o); });
+    homeIllusion.userData.noMerge = true;
+
+    const wxLady = group(() => {
+      const rm = mat("#7C2A2E"), sm = mat("#D2BCC0");
+      sculptLatheRobe(0.18, 0.16, 0.32, 1.10, rm, { sashM: mat("#C29642"), collarM: mat("#DCE0EA"), bootSpan: 0.08 });
+      ladyHd = group(() => { sculptOvalHead(sm, 0, { r: 0.14, crescentEyes: true, blush: true, bun: "top" }); }, 0, 1.32, 0);
+      sculptWideArm(-1, 1.10, rm, sm, { rSh: 0.17, pitch: 0.15, rCuff: 0.11 });
+      ladyWipeArm = group(() => {
+        sculptWideArm(1, 0, rm, sm, { rSh: 0.17, pitch: 0.42, yaw: 0.35, rCuff: 0.14 });
+      }, 0, 1.10, 0);
+    }, 10.9, 14.48, -22.9, 0.45);
+    wxLady.scale.setScalar(0.92); wxLady.userData.noMerge = true;
+
+    const wxElder = group(() => {
+      const rm = mat("#2E465E"), sm = mat("#C9AF94");
+      sculptLatheRobe(0.22, 0.20, 0.31, 1.14, rm, { sashM: mat("#1A2232"), collarM: mat("#D4DAE4") });
+      sculptOvalHead(sm, 1.36, { r: 0.145, beard: true });
+      box(0.21, 0.15, 0.22, mat("#161924"), 0, 1.52, -0.01);
+      sculptWideArm(1, 1.14, rm, sm, { rSh: 0.20, pitch: 0.12, rCuff: 0.11 });
+      elderPointArm = group(() => {
+        sculptWideArm(-1, 0, rm, sm, { rSh: 0.20, pitch: 0.45, yaw: 0.12, rCuff: 0.11 });
+      }, 0, 1.14, 0);
+    }, 12.7, 14.48, -22.8, -0.42);
+    wxElder.scale.setScalar(0.92); wxElder.userData.noMerge = true;
+
+    TICK.push((ms) => {
+      const trg = camTrigger(ms, 55600, 60600, 800);
+      const bob = Math.sin((ms / ANIM_PERIOD) * 14 * Math.PI * 2);
+      homeIllusion.visible = trg > 0.01;
+      homeIllusion.position.y = 14.9 + trg * (0.48 + bob * 0.10);
+      homeIllusion.rotation.y = ((ms / ANIM_PERIOD) * 4 * Math.PI * 2);
+      holoMat.opacity = trg * 0.72;
+      beamMat.opacity = trg * 0.16;
+      ladyWipeArm.rotation.x = -0.15 - trg * (0.72 + Math.abs(bob) * 0.18);
+      ladyHd.rotation.x = trg * (0.14 + Math.max(0, bob) * 0.10);
+      elderPointArm.rotation.x = -trg * (0.58 + bob * 0.12);
+    });
+  }
+  box(5.0, 0.32, 2.0, stL, 7.2, 11.8, -23.2, 0.14);
+  box(5.0, 1.1, 1.8, stoneWallM, 7.2, 11.15, -23.2, 0.14);
+}
+
+// 崔判官 (Left Inner Judge: Animated Cinnabar Brush Stroking 《生死簿》 — amplified on Tianzi Court hold)
+function cuiPanguan() {
+  const redRobe = mat("#8C221A"), goldM = mat(C.gold), skinM = mat("#C49A5E"), blkM = mat("#141720");
+  const bookTex = canvasT(128, 96, (g, w, h) => {
+    g.fillStyle = "#1E2B44"; g.fillRect(0, 0, w, h);
+    g.fillStyle = "#B9AE92"; g.fillRect(8, 8, w / 2 - 12, h - 16); g.fillRect(w / 2 + 4, 8, w / 2 - 12, h - 16);
+    g.fillStyle = "#C89538"; g.fillRect(w / 2 - 3, 6, 6, h - 12);
+    say(g, "生死簿", w * 0.26, h * 0.48, 16, "#221814", 900);
+    say(g, "善恶录", w * 0.74, h * 0.48, 15, "#8A2218", 900);
+  });
+  return group(() => {
+    sculptLatheRobe(0.27, 0.24, 0.36, 1.24, redRobe, { rShoulder: 0.30, sashM: goldM, sashDrop: 0.36, collarM: goldM, bootSpan: 0.14 });
+    box(0.22, 0.20, 0.05, goldM, 0, 1.08, 0.23);
+    sculptOvalHead(skinM, 1.50, { r: 0.165, beard: true, browAng: -0.18, hairM: blkM });
+    cyl(0.15, 0.18, 0.22, blkM, 0, 1.72, 0, 12);
+    for (const sx of [-1, 1]) tube([[sx * 0.15, 1.71, -0.02], [sx * 0.32, 1.74, -0.04], [sx * 0.40, 1.70, -0.01]], 0.025, blkM, 6);
+    const [hXR, hYR, hZR] = sculptWideArm(1, 1.24, redRobe, skinM, { rSh: 0.26, upperL: 0.27, foreL: 0.28, pitch: 0.52, yaw: 0.26, rCuff: 0.11 });
+    const bk = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.26, 0.05), T_(bookTex));
+    put(bk, hXR, hYR + 0.04, hZR + 0.08, -0.55, -0.30, 0);
+    const brushPivot = group(() => {
+      const [hXL, hYL, hZL] = sculptWideArm(-1, 0, redRobe, skinM, { rSh: 0.26, upperL: 0.27, foreL: 0.28, pitch: 0.65, yaw: 0.18, rCuff: 0.11 });
+      cyl(0.018, 0.018, 0.58, redRobe, hXL, hYL + 0.16, hZL + 0.04, 6);
+      const tip = new THREE.Mesh(new THREE.ConeGeometry(0.030, 0.11, 6), hdrBasic("#FF4224", 1.10));
+      put(tip, hXL, hYL + 0.48, hZL + 0.04); GLOW.push(tip);
+    }, 0, 1.24, 0);
+    TICK.push((ms) => {
+      const trg = camTrigger(ms, 43200, 53000, 800);
+      const t = (ms / ANIM_PERIOD) * 20 * Math.PI * 2;
+      brushPivot.rotation.x = Math.sin(t) * (0.08 + 0.22 * trg);
+      brushPivot.rotation.z = Math.cos(t) * (0.06 + 0.16 * trg);
+    });
+  }, -1.52, 0.52, 0.38, 0.18);
+}
+
+// 赏善司与罚恶司判官 (Four Judges: 赏善高举善牌，罚恶拍惊堂木指罪魂)
+function courtJudge(x, ry, robeHex, skinHex, propLabel, isGreen) {
+  const robeM = mat(robeHex), skinM = mat(skinHex), goldM = mat(C.gold), blkM = mat("#141720");
+  return group(() => {
+    sculptLatheRobe(0.26, 0.23, 0.35, 1.22, robeM, { rShoulder: 0.29, sashM: goldM, sashDrop: 0.34, collarM: goldM, bootSpan: 0.13 });
+    box(0.20, 0.18, 0.05, goldM, 0, 1.06, 0.22);
+    sculptOvalHead(skinM, 1.48, { r: 0.16, beard: true, crescentEyes: isGreen, browAng: isGreen ? -0.10 : -0.36, mouthW: 0.38, hairM: blkM });
+    cyl(0.15, 0.18, 0.20, blkM, 0, 1.70, 0, 12);
+    for (const sx of [-1, 1]) box(0.22, 0.04, 0.03, goldM, sx * 0.20, 1.68, -0.02, 0, 0, sx * 0.12);
+    const armL = group(() => {
+      const [hXL, hYL, hZL] = sculptWideArm(-1, 0, robeM, skinM, { rSh: 0.25, pitch: 0.45, yaw: 0.22, rCuff: 0.105 });
+      const tk = plaque(propLabel, 0.22, 0.46, 0.05, "#221618", "#FFE088", "#C89538", { vert: true, cw: 100, ch: 200, fs: 56, glow: false });
+      tk.position.set(hXL, hYL + 0.12, hZL + 0.06); G.add(tk);
+    }, 0, 1.22, 0);
+    const armR = group(() => {
+      const [hXR, hYR, hZR] = sculptWideArm(1, 0, robeM, skinM, { rSh: 0.25, pitch: 0.22, yaw: 0.28, rCuff: 0.105 });
+      if (!isGreen) box(0.06, 0.06, 0.20, mat("#522216"), hXR, hYR, hZR + 0.06);
+    }, 0, 1.22, 0);
+    TICK.push((ms) => {
+      const trg = camTrigger(ms, 43200, 53000, 800);
+      const act = Math.max(0, Math.sin((ms / ANIM_PERIOD) * 16 * Math.PI * 2)) * trg;
+      if (isGreen) {
+        armL.rotation.x = -0.38 * act;
+      } else {
+        armL.rotation.x = -0.22 * act;
+        armR.rotation.x = -0.42 * trg + 0.48 * act;
+      }
+    });
+  }, x, 0.52, 0.22, ry);
+}
+
+// 金甲阴帅 (Outer Right Deputy: Phoenix Helmet + 8-Ribbed 金瓜锤顿地震殿金环)
+function yinGeneral() {
+  const ironM = mat("#262D3E"), goldM = mat(C.gold), capeM = mat("#7A1E1B"), skinM = mat("#B28347");
+  return group(() => {
+    sculptLatheRobe(0.28, 0.25, 0.38, 1.22, ironM, { rShoulder: 0.32, sashM: capeM, sashDrop: 0.40, collarM: goldM, bootSpan: 0.14 });
+    put(new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.19, 0.08, 12), goldM), 0, 1.08, 0.23, Math.PI * 0.5);
+    box(0.56, 0.14, 0.48, capeM, 0, 1.26, -0.08);
+    box(0.52, 1.15, 0.10, capeM, 0, 0.72, -0.26);
+    sculptOvalHead(skinM, 1.50, { r: 0.165, beard: true, browAng: -0.30, hairM: mat("#15141C") });
+    put(new THREE.Mesh(new THREE.SphereGeometry(0.20, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55), goldM), 0, 1.56, 0);
+    cyl(0.03, 0.07, 0.24, mat("#B82C26"), 0, 1.84, 0, 6);
+    for (const sx of [-1, 1]) {
+      const sh = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 8), goldM);
+      sh.scale.set(1.2, 0.85, 1); put(sh, sx * 0.35, 1.26, 0);
+      box(0.14, 0.22, 0.04, goldM, sx * 0.21, 1.68, -0.04, 0, 0, sx * -0.45);
+    }
+    const maceArm = group(() => {
+      const [hXL, hYL, hZL] = sculptWideArm(-1, 0, ironM, skinM, { rSh: 0.29, upperL: 0.27, foreL: 0.25, pitch: 0.58, yaw: 0.16, rCuff: 0.095 });
+      cyl(0.034, 0.034, 1.85, ironM, hXL - 0.03, -0.28, hZL, 8);
+      for (let ri = 0; ri < 8; ri++) {
+        const a = (ri / 8) * Math.PI * 2;
+        const rib = new THREE.Mesh(new THREE.SphereGeometry(0.082, 8, 8), goldM);
+        rib.scale.set(0.75, 2.25, 0.75);
+        put(rib, hXL - 0.03 + Math.cos(a) * 0.092, 0.70, hZL + Math.sin(a) * 0.092);
+      }
+      put(new THREE.Mesh(new THREE.ConeGeometry(0.068, 0.22, 8), goldM), hXL - 0.03, 0.96, hZL);
+    }, 0, 1.22, 0);
+    sculptWideArm(1, 1.22, ironM, skinM, { rSh: 0.29, upperL: 0.27, foreL: 0.25, pitch: 0.18, yaw: 0.28, rCuff: 0.095 });
+    const shockMat = new THREE.MeshBasicMaterial({ color: "#FFD46E", transparent: true, opacity: 0.0, depthWrite: false, side: THREE.DoubleSide });
+    const shockRing = new THREE.Mesh(new THREE.RingGeometry(0.22, 0.36, 18), shockMat);
+    put(shockRing, -0.18, 0.05, 0.42, -Math.PI / 2); shockRing.userData.noShadow = true; NOINK.push(shockRing);
+    TICK.push((ms) => {
+      const trg = camTrigger(ms, 43200, 53000, 800);
+      const cyc = Math.sin((ms / ANIM_PERIOD) * 16 * Math.PI * 2);
+      const lift = Math.max(0, cyc) * trg;
+      maceArm.position.y = 1.22 + lift * 0.28;
+      maceArm.rotation.x = -0.18 * lift;
+      const slam = Math.max(0, -cyc) * trg;
+      shockMat.opacity = slam * 0.55;
+      shockRing.scale.setScalar(0.45 + (1 - Math.abs(cyc)) * 0.95);
+    });
+  }, 2.46, 0.52, 0.32, -0.26);
+}
+
+// 阴天子造像 (丰都天子殿乌金黑铁威严面相：多面体国字脸、一体悬胆鼻、双目圆睁神目如电、剑眉长髯、白玉圭+憧幡孽镜)
+function yinTianzi() {
+  const goldM = mat(C.gold), darkM = mat("#181520"), redM = mat(C.vermilionBright), stoneM = mat(C.stoneLight);
+  const screenTex = canvasT(512, 384, (g, w, h) => {
+    g.fillStyle = "#521414"; g.fillRect(0, 0, w, h);
+    g.strokeStyle = "#C89538"; g.lineWidth = 10; g.strokeRect(10, 10, w - 20, h - 20);
+    g.strokeStyle = "#C49238"; g.lineWidth = 9;
+    g.beginPath(); g.moveTo(w * 0.18, h * 0.72);
+    g.bezierCurveTo(w * 0.30, h * 0.28, w * 0.42, h * 0.55, w * 0.50, h * 0.24);
+    g.bezierCurveTo(w * 0.58, h * 0.55, w * 0.70, h * 0.28, w * 0.82, h * 0.72); g.stroke();
+    g.fillStyle = "#D2AA52"; g.beginPath(); g.arc(w / 2, h * 0.20, 18, 0, 7); g.fill();
+    for (let sx = 32; sx < w - 20; sx += 56) { g.beginPath(); g.arc(sx, h * 0.84, 26, Math.PI, 0); g.stroke(); }
+  });
+  const robeTex = canvasT(256, 256, (g, w, h) => {
+    g.fillStyle = "#1B1824"; g.fillRect(0, 0, w, h);
+    g.strokeStyle = "#741B16"; g.lineWidth = 18; g.strokeRect(10, 10, w - 20, h - 20);
+    g.strokeStyle = "#B88A32"; g.lineWidth = 6; g.strokeRect(22, 22, w - 44, h - 44);
+    /* Imperial Five-Clawed Front Dragon Medallion (团龙纹 — closed imperial crest) */
+    g.strokeStyle = "#C8983C"; g.lineWidth = 6;
+    g.beginPath(); g.arc(w / 2, h * 0.41, 44, 0, Math.PI * 2); g.stroke();
+    g.beginPath(); g.arc(w / 2, h * 0.41, 33, 0, Math.PI * 2); g.stroke();
+    g.strokeStyle = "#E6BD5A"; g.lineWidth = 6;
+    g.beginPath(); g.moveTo(w * 0.43, h * 0.34); g.quadraticCurveTo(w * 0.58, h * 0.40, w * 0.44, h * 0.48);
+    g.moveTo(w * 0.57, h * 0.34); g.quadraticCurveTo(w * 0.42, h * 0.40, w * 0.56, h * 0.48); g.stroke();
+    g.fillStyle = "#C93228"; g.beginPath(); g.arc(w / 2, h * 0.41, 8, 0, 7); g.fill();
+    g.fillStyle = "#C29336";
+    g.beginPath(); g.arc(w * 0.25, h * 0.25, 11, 0, 7); g.arc(w * 0.75, h * 0.25, 11, 0, 7); g.fill();
+    g.fillStyle = "#721A15"; g.fillRect(w * 0.32, h * 0.60, w * 0.36, h * 0.31);
+    g.strokeStyle = "#C89A3E"; g.lineWidth = 5; g.strokeRect(w * 0.32, h * 0.60, w * 0.36, h * 0.31);
+    g.fillStyle = "#D4A84A"; g.fillRect(w * 0.45, h * 0.72, w * 0.10, w * 0.08);
+  });
+  const screenMat = T_(screenTex), robeMat = T_(robeTex);
+  const wuJinM = mat("#48404E"), wuLightM = mat("#5C5264"), wuCreaseM = mat("#231E27");
+  const blkM = mat("#0B0C12"), sclM = mat("#EAE4D6"), irisM = mat("#E29D32"), jadeM = mat("#9AB0A6");
+
+  const statG = group(() => {
+    box(6.1, 0.28, 2.6, mat(C.stoneDark), 0, 0.14, 0);
+    box(5.9, 0.24, 2.45, stoneM, 0, 0.40, 0);
+
+    /* 五扇雕金云龙屏风 */
+    group(() => {
+      put(new THREE.Mesh(new THREE.BoxGeometry(1.9, 2.9, 0.12), screenMat), 0, 1.95, 0);
+      box(2.04, 0.12, 0.16, goldM, 0, 3.42, 0);
+      for (const sx of [-1, 1]) {
+        put(new THREE.Mesh(new THREE.BoxGeometry(0.95, 2.6, 0.10), screenMat), sx * 1.38, 1.80, 0.15, 0, -sx * 0.26, 0);
+        put(new THREE.Mesh(new THREE.BoxGeometry(0.85, 2.35, 0.10), screenMat), sx * 2.12, 1.68, 0.42, 0, -sx * 0.54, 0);
+      }
+    }, 0, 0.0, -0.78);
+
+    /* 朱漆龙椅宝座与龙头扶手 */
+    box(1.9, 1.55, 0.18, redM, 0, 1.30, -0.48);
+    box(2.04, 0.12, 0.22, goldM, 0, 2.10, -0.48);
+    for (const sx of [-1, 1]) {
+      box(0.22, 0.85, 1.25, redM, sx * 0.98, 0.96, -0.02);
+      box(0.24, 0.12, 1.30, goldM, sx * 0.98, 1.40, -0.02);
+      tube([[sx * 0.98, 1.42, 0.56], [sx * 0.98, 1.58, 0.72], [sx * 0.98, 1.46, 0.82]], 0.065, goldM, 8);
+      put(new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 6), goldM), sx * 0.98, 1.58, 0.72);
+    }
+
+    /* 立体玄黑纁边十二章龙纹衮服与无缝广袖 */
+    rb(1.75, 0.78, 1.18, 0.14, robeMat, 0, 0.92, 0.12);
+    lathe([[0.02, 1.12], [0.68, 1.12], [0.58, 1.62], [0.64, 2.02], [0.40, 2.18], [0.02, 2.18]], robeMat, 0, 0, -0.05, 16);
+    box(1.12, 0.12, 0.88, goldM, 0, 1.22, 0.02);
+    put(new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.055, 8, 16), mat("#741B16")), 0, 2.16, 0.02, Math.PI * 0.5 + 0.12);
+    for (const sx of [-1, 1]) {
+      tube([[sx * 0.58, 1.98, 0.02], [sx * 0.70, 1.64, 0.34], [sx * 0.22, 1.64, 0.56]], 0.16, robeMat, 10);
+      box(0.16, 0.36, 0.22, robeMat, sx * 0.48, 1.44, 0.42, 0, 0.08, sx * 0.10);
+    }
+
+    /* 旋转鎏金法轮背光圈 (Radiant Golden Dharma Halo rotating behind throne on Court hold) */
+    const dharmaHalo = group(() => {
+      const ringO = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.045, 6, 20), hdrBasic("#F2C456", 0.90));
+      ringO.userData.noShadow = true; G.add(ringO); GLOW.push(ringO);
+      const ringI = new THREE.Mesh(new THREE.TorusGeometry(0.62, 0.03, 6, 16), hdrBasic("#FFE088", 0.85));
+      ringI.userData.noShadow = true; G.add(ringI); GLOW.push(ringI);
+      for (let sp = 0; sp < 8; sp++) {
+        const ang = (sp / 8) * Math.PI * 2;
+        box(0.035, 1.86, 0.02, goldM, 0, 0, 0, 0, 0, ang);
+      }
+    }, 0, 2.38, -0.34);
+
+    /* 雕像级乌金黑铁威严面相 + 可动点头冕旒枢轴 (方阔天庭+悬胆鼻+神目如电+五绺长髯+十二旒) */
+    const tzHeadPivot = group(() => {
+      const faceShape = new THREE.Shape();
+      faceShape.moveTo(-0.24, 0.28); faceShape.quadraticCurveTo(0, 0.33, 0.24, 0.28);
+      faceShape.lineTo(0.28, 0.05); faceShape.lineTo(0.21, -0.18);
+      faceShape.lineTo(0.11, -0.32); faceShape.quadraticCurveTo(0, -0.35, -0.11, -0.32);
+      faceShape.lineTo(-0.21, -0.18); faceShape.lineTo(-0.28, 0.05); faceShape.closePath();
+      const faceGeo = new THREE.ExtrudeGeometry(faceShape, { depth: 0.26, bevelEnabled: true, bevelThickness: 0.11, bevelSize: 0.055, bevelSegments: 3 });
+      faceGeo.translate(0, 0, -0.02);
+      put(new THREE.Mesh(faceGeo, wuJinM), 0, 0.00, 0.00);
+      const backSkull = new THREE.Mesh(new THREE.SphereGeometry(0.28, 14, 10), wuJinM);
+      backSkull.scale.set(1.02, 1.12, 0.92); put(backSkull, 0, 0.04, -0.07);
+      box(0.46, 0.075, 0.14, wuLightM, 0, 0.19, 0.26);
+      const noseCrest = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.23, 0.10), wuLightM);
+      put(noseCrest, 0, 0.03, 0.325, -0.16, 0, 0);
+      const noseTip = new THREE.Mesh(new THREE.SphereGeometry(0.048, 8, 6), wuLightM);
+      noseTip.scale.set(1.08, 0.85, 0.96); put(noseTip, 0, -0.07, 0.365);
+      for (const sx of [-1, 1]) {
+        const nosWing = new THREE.Mesh(new THREE.SphereGeometry(0.038, 6, 5), wuJinM);
+        nosWing.scale.set(1.1, 0.85, 0.85); put(nosWing, sx * 0.045, -0.08, 0.345);
+        const cheekPlane = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.145, 0.22, 4), wuLightM);
+        put(cheekPlane, sx * 0.175, -0.04, 0.255, 0.35, sx * 0.45, sx * 0.32);
+        tube([[sx * 0.055, -0.06, 0.345], [sx * 0.105, -0.14, 0.345], [sx * 0.125, -0.23, 0.325]], 0.014, wuCreaseM, 6);
+        const sock = new THREE.Mesh(new THREE.SphereGeometry(0.088, 10, 8), wuCreaseM);
+        sock.scale.set(1.30, 0.80, 0.38); put(sock, sx * 0.122, 0.09, 0.295);
+        const scl = new THREE.Mesh(new THREE.SphereGeometry(0.058, 10, 8), sclM);
+        scl.scale.set(1.25, 0.78, 0.44); put(scl, sx * 0.122, 0.09, 0.322);
+        const ir = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 6), irisM);
+        ir.scale.set(1.0, 1.0, 0.50); put(ir, sx * 0.120, 0.09, 0.344);
+        put(new THREE.Mesh(new THREE.SphereGeometry(0.020, 6, 5), blkM), sx * 0.120, 0.09, 0.357);
+        put(new THREE.Mesh(new THREE.SphereGeometry(0.008, 5, 4), mat("#FFF8E8")), sx * 0.112, 0.102, 0.366);
+        tube([[sx * 0.055, 0.115, 0.335], [sx * 0.125, 0.135, 0.345], [sx * 0.195, 0.105, 0.322]], 0.014, wuCreaseM, 6);
+        tube([[sx * 0.04, 0.145, 0.32], [sx * 0.13, 0.185, 0.345], [sx * 0.25, 0.235, 0.27]], 0.025, blkM, 8);
+        rb(0.075, 0.24, 0.12, 0.02, wuJinM, sx * 0.31, 0.0, 0.02, sx * -0.14);
+      }
+      tube([[-0.085, -0.175, 0.338], [0, -0.162, 0.355], [0.085, -0.175, 0.338]], 0.017, mat("#3A1D22"), 6);
+      tube([[-0.065, -0.198, 0.335], [0, -0.202, 0.348], [0.065, -0.198, 0.335]], 0.015, wuCreaseM, 6);
+      for (const sx of [-1, 1]) tube([[sx * 0.018, -0.14, 0.355], [sx * 0.135, -0.165, 0.34], [sx * 0.22, -0.26, 0.27]], 0.019, blkM, 6);
+      for (const wx of [-0.11, -0.055, 0, 0.055, 0.11]) {
+        tube([[wx, -0.25, 0.34], [wx * 1.08, -0.48, 0.44], [wx * 1.04, -0.72, 0.47]], 0.021, blkM, 8);
+      }
+      /* 十二旒冕冠 */
+      cyl(0.28, 0.31, 0.22, darkM, 0, 0.31, 0.00, 14);
+      box(1.08, 0.055, 0.56, darkM, 0, 0.45, 0.03, 0, 0.10, 0);
+      box(1.10, 0.025, 0.58, goldM, 0, 0.425, 0.03, 0, 0.10, 0);
+      for (const fz of [0.29, -0.23]) {
+        for (let ti = 0; ti < 12; ti++) {
+          const tx = -0.44 + ti * 0.08;
+          for (let bi = 0; bi < 5; bi++) {
+            const beadC = bi % 3 === 0 ? mat("#D8A63C") : (bi % 3 === 1 ? mat("#C83828") : mat("#34A082"));
+            put(new THREE.Mesh(new THREE.SphereGeometry(0.025, 6, 5), beadC), tx, 0.39 - bi * 0.060, fz);
+          }
+        }
+      }
+    }, 0, 2.38, 0.01);
+
+    /* 可扬起敕令之手与白玉圭 (Raises solemnly on Tianzi court decree) */
+    const guiPivot = group(() => {
+      for (const sx of [-1, 1]) put(new THREE.Mesh(new THREE.SphereGeometry(0.082, 8, 6), wuJinM), sx * 0.14, 0, 0);
+      const guiShape = new THREE.Shape();
+      guiShape.moveTo(-0.052, -0.23); guiShape.lineTo(0.052, -0.23);
+      guiShape.lineTo(0.052, 0.21); guiShape.lineTo(0, 0.31); guiShape.lineTo(-0.052, 0.21); guiShape.closePath();
+      const guiGeo = new THREE.ExtrudeGeometry(guiShape, { depth: 0.036, bevelEnabled: false });
+      guiGeo.translate(0, 0, -0.018);
+      put(new THREE.Mesh(guiGeo, jadeM), 0, 0.08, 0.03, -0.18, 0, 0);
+    }, 0, 1.64, 0.63);
+
+    for (const sx of [-1, 1]) lantern(sx * 2.15, 2.38, 0.65, { r: 0.13, h: 0.24, color: "#FFAE42", cone: true, coneR: 0.45, coneH: 1.05, coneOp: 0.035, mult: 0.92 });
+    /* 抬升至雕花座架上的“阴天子”金漆牌位 (底边 y=0.60 远高于 0.52m 石阶，绝不被前景挡字!) */
+    box(1.42, 0.24, 0.16, mat("#2A1812"), 0, 0.56, 1.24);
+    box(1.36, 0.06, 0.22, goldM, 0, 0.68, 1.25);
+    const np = plaque("阴天子", 1.32, 0.40, 0.08, "#221210", "#FFE27A", "#C89538", { cw: 300, ch: 96, fs: 62, glow: true, mult: 0.94 });
+    np.position.set(0, 0.88, 1.28); np.rotation.x = -0.08; G.add(np);
+
+    /* 天子殿内悬高照妖孽镜 + 下射青色照魂光束 + 前庭左侧跪拜磕头罪魂 */
+    put(new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.038, 6, 8), goldM), 0, 3.44, 1.50);
+    const mirFace = new THREE.Mesh(new THREE.CircleGeometry(0.21, 8), hdrBasic("#38DCD2", 0.72));
+    mirFace.position.set(0, 3.44, 1.52); mirFace.userData.noShadow = true; G.add(mirFace); GLOW.push(mirFace);
+    const mh = plaque("孽镜高悬", 0.88, 0.24, 0.05, "#1A0D10", "#F5D67B", "#C89538", { cw: 240, ch: 72, fs: 40, glow: false });
+    mh.position.set(0, 3.04, 1.50); G.add(mh);
+
+    const mirBeamMat = new THREE.MeshBasicMaterial({ color: "#38F2D6", transparent: true, opacity: 0.0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+    const mirBeam = new THREE.Mesh(new THREE.ConeGeometry(0.46, 3.32, 16, 1, true), mirBeamMat);
+    mirBeam.position.set(-0.59, 1.97, 2.04);
+    mirBeam.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(1.18, 2.94, -1.03).normalize());
+    mirBeam.userData.noShadow = true; G.add(mirBeam); NOINK.push(mirBeam);
+
+    /* 庭前跪拜磕头罪魂 (置于左侧 x=-1.18 避开阴天子牌位视线) */
+    const kowtowSoul = group(() => {
+      sculptLatheRobe(0.18, 0.16, 0.28, 0.56, mat("#38445A"), { y0: 0.02, boots: false });
+      const upperBow = group(() => {
+        box(0.30, 0.36, 0.22, mat("#38445A"), 0, 0.18, 0);
+        sculptOvalHead(mat("#B8C0C4"), 0.46, { r: 0.125, glowEyeC: "#FFB347" });
+        sculptWideArm(-1, 0.30, mat("#38445A"), mat("#B8C0C4"), { rSh: 0.17, pitch: 0.65, yaw: 0.45, rCuff: 0.08 });
+        sculptWideArm(1,  0.30, mat("#38445A"), mat("#B8C0C4"), { rSh: 0.17, pitch: 0.65, yaw: 0.45, rCuff: 0.08 });
+      }, 0, 0.50, 0);
+      TICK.push((ms) => {
+        const trg = camTrigger(ms, 43200, 53000, 800);
+        const bow = Math.sin((ms / ANIM_PERIOD) * 16 * Math.PI * 2);
+        upperBow.rotation.x = 0.25 + trg * (0.35 + Math.max(0, bow) * 0.52);
+      });
+    }, -1.18, 0.18, 2.55, 2.65);
+
+    TICK.push((ms) => {
+      const trg = camTrigger(ms, 43200, 53000, 800);
+      const nod = Math.sin((ms / ANIM_PERIOD) * 16 * Math.PI * 2);
+      dharmaHalo.rotation.z = ((ms / ANIM_PERIOD) * 6 * Math.PI * 2);
+      dharmaHalo.scale.setScalar(0.75 + trg * 0.32);
+      tzHeadPivot.rotation.x = trg * Math.max(0, nod) * 0.14;
+      guiPivot.position.y = 1.64 + trg * (0.14 + Math.max(0, -nod) * 0.14);
+      guiPivot.rotation.x = -0.34 * trg * Math.max(0, -nod);
+      mirBeam.visible = trg > 0.02;
+      mirBeamMat.opacity = trg * (0.10 + Math.abs(nod) * 0.10);
+    });
+
+    for (const [bx, txt, ph] of [[-2.08, "神目如电", 0], [2.08, "善恶昭彰", 0.4]]) {
+      const ban = group(() => {
+        const bp = plaque(txt, 0.36, 1.18, 0.04, "#5E1614", "#E8C368", "#C89538", { vert: true, cw: 96, ch: 280, fs: 52, glow: false });
+        bp.position.set(0, -0.59, 0); G.add(bp);
+        for (const sx of [-0.11, 0, 0.11]) cyl(0.015, 0.025, 0.24, goldM, sx, -1.28, 0, 5);
+      }, bx, 3.35, 1.52, 0);
+      TICK.push((ms) => { ban.rotation.z = Math.sin(((ms / ANIM_PERIOD) * 10 + ph) * Math.PI * 2) * 0.04; });
+    }
+    for (const [cx, txt] of [[-3.38, "善恶到头终有报"], [3.38, "人间正道莫欺心"]]) {
+      const cp = plaque(txt, 0.34, 2.25, 0.08, "#381214", "#F2CE74", "#C89538", { vert: true, cw: 88, ch: 460, fs: 48, glow: true, mult: 0.88 });
+      cp.position.set(cx, 1.75, 1.98); G.add(cp);
+    }
+
+    cuiPanguan();
+    courtJudge(-2.46, 0.26, "#1E4D40", "#C9A57C", "赏善", true);
+    courtJudge( 1.52, -0.18, "#48204A", "#9E7868", "罚恶", false);
+    yinGeneral();
+  }, 0, 0.34, 1.85);
+  statG.userData.noMerge = true;
+  return statG;
+}
+
+// TIER 3: 山顶层 (Summit Crown, Y = 16.5 -> 26.5m, Z = -39 -> -56)
+{
+  box(34, 3.8, 15.5, stoneWallM, 0, 18.4 - 1.9, -44.2);
+  plane(34, 15.5, flagM, 0, 18.41, -44.2);
+  /* 天子殿 (Grand 6.4m wide sanctuary housing Yin Tianzi & Four Judges Court!) */
+  templeHall(-0.4, 18.4, -44.8, 0.0, { w: 14.6, d: 7.4, h: 3.6, bays: 5, doubleEave: true, courtyard: true, niche: true, nicheW: 6.4, nicheH: 3.55, nicheD: 3.5, nicheFn: yinTianzi, title: "天子殿" });
+  /* 殿前仪仗鬼卫 (Banner sentries & incense pilgrims flanking courtyard without blocking Tianzi closeup) */
+  for (const [bx, eyeC] of [[-5.1, "#FFB347"], [4.3, "#2EF2D6"]]) {
+    folkCrowdFigure("impGuard", { x: bx, y: 18.41, z: -40.8, ry: 0, eye: eyeC, s: 1.04 });
+    box(0.06, 3.4, 0.06, mat("#2D1D1A"), bx - 0.52, 20.1, -40.9);
+    const flg = plaque("阴司肃静", 0.44, 1.45, 0.05, "#741B16", "#E5C672", "#C89538", { vert: true, cw: 96, ch: 300, fs: 54, glow: false });
+    flg.position.set(bx - 0.52, 21.0, -40.85); scene.add(flg);
+  }
+  folkCrowdFigure("scholar", { x: -2.85, y: 18.41, z: -39.2, ry: Math.PI - 0.35, lan: "#FFAD48", s: 0.94 });
+  folkCrowdFigure("paperDoll", { x: 2.35, y: 18.41, z: -39.2, ry: Math.PI + 0.35, lan: "#FF9C3E", s: 0.92 });
+  /* 百子阁 & 玉皇阁 (Typology 2 Tall 3-Storey Pavilions flanking summit) */
+  multiStoreyPavilion(-13.6, 17.5, -38.5, 0.34, { w: 4.8, tiers: 3, banner: "百子阁", bCol: 0 });
+  multiStoreyPavilion(13.2, 17.2, -39.8, -0.42, { w: 4.8, tiers: 3, banner: "玉皇阁", bCol: 1 });
+}
+
+// 奈何桥头黑白无常主像对 (静态石座立像：白瘦高S形长舌左桥头、黑矮壮盘地锁链右桥头)
+{
+  const plM = mat(C.stoneLight), plB = mat(C.stoneDark);
+  for (const [bx, isW, gLan, ry] of [[-7.65, true, "#2EF2D6", 0.36], [7.05, false, "#FF8A34", -0.36]]) {
+    const deckY = 2.25 + 0.7 * (1 - (bx / 8.2) ** 2);
+    const pg = group(() => {
+      cyl(0.62, 0.68, 0.14, plB, 0, 0.07, 0, 8);
+      cyl(0.54, 0.58, 0.12, plM, 0, 0.20, 0, 8);
+      const fig = wuchangFigure(isW, { s: 1.18, lan: gLan });
+      fig.position.set(0, 0.26, 0); G.add(fig);
+    }, bx, deckY, 12.8, ry);
+    pg.userData.noMerge = true;
+  }
+}
+
+// 左侧山崖摩崖鬼王石刻浮雕 (依树人镇巴人鬼王考据：嶙峋骨岩、竖瞳凶目盯视、喉光映照14枚参差獠牙、4.4m血舌垂崖、巨爪生擒恶鬼、肩攀小鬼)
+{
+  const gy = terrainH(-22.1, -27.2) + 0.15;
+  const gFace = group(() => {
+    const kDark = mat("#232D42"), kMid = mat("#303D56"), kLight = mat("#465876"), fangM = mat("#E8EEF6"), redCavity = new THREE.MeshBasicMaterial({ color: "#140406" }), redTongue = mat("#9E1E1E"), boneClaw = mat("#465672");
+    /* 嶙峋喀斯特崖岩簇基 */
+    for (const [rx, ry0, rz, rt, rb0, h0, seg, tiltZ, m0] of [
+      [-1.8, 3.6, -2.5, 1.4, 3.0, 7.6, 7, 0.12, kDark],
+      [ 1.9, 3.4, -2.6, 1.5, 2.9, 7.2, 6, -0.10, kDark],
+      [ 0.0, 4.8, -2.1, 2.2, 3.3, 9.6, 7, 0.0, kMid],
+      [-2.8, 1.6, -1.8, 1.2, 2.2, 3.8, 6, 0.22, kMid],
+      [ 2.8, 1.8, -1.9, 1.1, 2.1, 4.0, 6, -0.18, kMid],
+      [-0.2, 8.6, -2.6, 0.8, 2.4, 4.2, 7, 0.05, kDark],
+      [ 0.1, 1.2, -1.7, 2.3, 3.4, 2.8, 7, 0.0, kLight]
+    ]) {
+      const cr = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb0, h0, seg), m0);
+      cr.position.set(rx, ry0, rz); cr.rotation.z = tiltZ; cr.rotation.y = rx * 0.3; G.add(cr);
+    }
+    /* 眉心竖纹暴筋 + 火焰倒竖石眉 + 刀劈斧削棱角颧骨与幽暗颌骨凹槽 */
+    for (const sx of [-0.28, 0, 0.28]) box(0.14, 0.85, 0.35, kDark, sx, 7.35, 1.45, 0, 0, sx * -0.2);
+    const eyeNodes = [];
+    for (const sx of [-1, 1]) {
+      tube([[sx * 0.38, 6.85, 1.45], [sx * 1.42, 7.80, 1.90], [sx * 2.68, 7.55, 1.10]], 0.30, kLight, 10);
+      put(new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.95, 5), kLight), sx * 2.45, 7.95, 1.25, 0, 0, sx * -0.45);
+      const sock = new THREE.Mesh(new THREE.SphereGeometry(0.76, 10, 8), mat("#120609"));
+      sock.scale.set(1.26, 0.80, 0.55); put(sock, sx * 1.42, 6.26, 1.26);
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.56, 0.12, 6, 12), mat("#7E1B18"));
+      put(rim, sx * 1.42, 6.26, 1.36);
+      const eOrb = group(() => {
+        const iris = new THREE.Mesh(new THREE.SphereGeometry(0.42, 12, 10), hdrBasic("#26E6CC", 1.08));
+        iris.userData.noShadow = true; G.add(iris); GLOW.push(iris);
+        box(0.11, 0.62, 0.14, mat("#05070C"), 0, 0, 0.36);
+      }, sx * 1.42, 6.26, 1.44);
+      eyeNodes.push(eOrb);
+      /* 棱角嶙峋颧骨石棱与骷髅颊凹 */
+      const cheekWedge = new THREE.Mesh(new THREE.ConeGeometry(0.68, 1.95, 5), kLight);
+      put(cheekWedge, sx * 2.10, 5.15, 1.25, 0.25, sx * 0.3, sx * 0.85);
+      box(0.65, 1.15, 0.45, kDark, sx * 2.22, 4.15, 0.85, 0, 0, sx * -0.2);
+      const nosW = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.95, 5), kLight);
+      put(nosW, sx * 0.45, 4.90, 1.78, 0.3, 0, sx * -0.35);
+    }
+    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.56, 2.05, 4), kLight);
+    put(nose, 0, 5.45, 1.82, 0.25, Math.PI * 0.25, 0);
+
+    /* 上颌与6颗上排獠牙 + 内腔赤灯 + 可动下颌铰链 (一张一合触发喷吐地狱烈焰!) */
+    const maw = new THREE.Mesh(new THREE.SphereGeometry(1.98, 14, 10), redCavity);
+    maw.scale.set(1.38, 0.72, 0.56); put(maw, 0, 3.50, 1.25);
+    const mawLight = new THREE.PointLight("#E62418", 2.8, 11.0, 1.3);
+    mawLight.position.set(0, 3.60, 2.45); G.add(mawLight);
+    for (const [tx, th] of [[-1.08, 0.60], [-0.62, 0.48], [-0.20, 0.56], [0.22, 0.54], [0.64, 0.50], [1.08, 0.60]]) {
+      put(new THREE.Mesh(new THREE.ConeGeometry(0.15, th, 5), fangM), tx, 4.02, 1.86, Math.PI, 0, 0);
+    }
+
+    const jawPivot = group(() => {
+      const chin = new THREE.Mesh(new THREE.CylinderGeometry(2.25, 3.15, 2.6, 7), kLight);
+      put(chin, 0.08, -1.95, -2.15, 0, 0.08, 0);
+      for (const sx of [-1, 1]) {
+        tube([[sx * 1.45, -0.30, 0.40], [sx * 1.92, 0.40, 0.93], [sx * 1.65, 1.23, 1.09]], 0.20, fangM, 10);
+        put(new THREE.Mesh(new THREE.ConeGeometry(0.19, 0.42, 6), fangM), sx * 1.65, 1.40, 1.09, 0, 0, sx * 0.25);
+      }
+      for (const [tx, th] of [[-0.86, 0.52], [-0.40, 0.44], [0.0, 0.48], [0.42, 0.46], [0.88, 0.52]]) {
+        put(new THREE.Mesh(new THREE.ConeGeometry(0.15, th, 5), fangM), tx, -0.37, 0.61, 0, 0, 0);
+      }
+      tube([[0, -0.03, 0.43], [0.26, -0.80, 1.00], [-0.22, -1.70, 1.20], [0.16, -2.57, 1.43], [-0.08, -3.40, 1.63]], 0.26, redTongue, 14);
+    }, 0, 3.25, 1.25);
+
+    /* 多层体积狱火喷吐锥 (NOINK + GLOW，在镜头停留时喷薄炽烈) */
+    const fireStream = group(() => {
+      const fireBalls = [];
+      for (let i = 0; i < 6; i++) {
+        const sc = 1 - i * 0.11;
+        const inner = new THREE.Mesh(new THREE.ConeGeometry(0.55 * sc, 2.8, 8), hdrBasic("#FFE066", 1.25));
+        inner.rotation.x = Math.PI * 0.54; inner.position.set((i % 2 ? 0.18 : -0.18) * (i * 0.22), (i % 3 - 1) * 0.14, 1.3 + i * 0.35);
+        inner.userData.noShadow = true; G.add(inner); NOINK.push(inner); GLOW.push(inner);
+      }
+      for (let i = 0; i < 7; i++) {
+        const ang = (i / 7) * Math.PI * 2;
+        const outer = new THREE.Mesh(new THREE.ConeGeometry(0.78, 3.6, 8), hdrBasic(i % 2 ? "#FF4E14" : "#FF8822", 1.15));
+        outer.rotation.x = Math.PI * 0.56; outer.position.set(Math.cos(ang) * 0.32, Math.sin(ang) * 0.22, 1.6 + (i % 3) * 0.45);
+        outer.userData.noShadow = true; G.add(outer); NOINK.push(outer); GLOW.push(outer);
+      }
+      for (let i = 0; i < 6; i++) {
+        const orb = new THREE.Mesh(new THREE.SphereGeometry(0.22 + (i % 3) * 0.08, 8, 6), hdrBasic(i % 2 ? "#FFD24A" : "#FF5818", 1.22));
+        orb.userData.noShadow = true; G.add(orb); NOINK.push(orb); GLOW.push(orb);
+        fireBalls.push(orb);
+      }
+      TICK.push((ms) => {
+        const trg = camTrigger(ms, 21000, 27200, 800);
+        const breath = 0.5 + 0.5 * Math.cos(((ms - 24000) / 1600) * Math.PI * 2);
+        const roar = Math.pow(clamp(breath, 0, 1), 0.75) * trg;
+        const jawOpen = trg * (0.12 + 0.48 * roar);
+        jawPivot.rotation.x = jawOpen;
+        const flamePow = trg * smoothstep(0.18, 0.52, jawOpen);
+        fireStream.visible = flamePow > 0.02;
+        if (fireStream.visible) {
+          const flk = 0.85 + Math.sin((ms / ANIM_PERIOD) * 160 * Math.PI * 2) * 0.15;
+          fireStream.scale.set((0.45 + flamePow * 0.72) * flk, (0.45 + flamePow * 0.72) * flk, 0.15 + flamePow * 1.45 * flk);
+          fireBalls.forEach((fb, k) => {
+            const u = ((ms / ANIM_PERIOD) * 18 + k / 6) % 1;
+            fb.position.set(Math.sin(u * 6 + k) * 0.65, -u * 0.55 + Math.cos(u * 8 + k) * 0.32, 0.8 + u * 4.4);
+            fb.scale.setScalar((1 - u * 0.6) * flamePow);
+          });
+        }
+        mawLight.color.setHex(flamePow > 0.12 ? 0xff5a1a : 0xe62418);
+        mawLight.intensity = 2.8 + flamePow * 15.0;
+      });
+    }, 0, 3.48, 1.58);
+
+    /* 双巨枯骨石爪 (右爪紧攥挣扎恶鬼按向火口，左爪抠裂山岩 + 肩头跳脚助威小鬼) */
+    tube([[-3.4, 5.2, 0.2], [-3.8, 3.4, 1.2], [-2.8, 2.2, 2.15]], 0.34, boneClaw, 10);
+    for (let ti = -2; ti <= 2; ti++) tube([[-2.8, 2.2, 2.15], [-2.4 + ti * 0.28, 1.75, 2.45 - Math.abs(ti) * 0.08]], 0.09, boneClaw, 6);
+
+    tube([[3.3, 4.8, 0.3], [3.5, 2.8, 1.6], [1.45, 1.95, 2.55]], 0.34, boneClaw, 10);
+    const graspSinner = group(() => {
+      sculptLatheRobe(0.18, 0.16, 0.22, 0.85, mat("#7E7A74"), { boots: false });
+      sculptOvalHead(mat("#8E9690"), 1.05, { r: 0.14, glowEyeC: "#FFB347", mouthW: 0.56, mouthM: mat("#140608") });
+      const armL = group(() => { sculptWideArm(-1, 0, mat("#7E7A74"), mat("#8E9690"), { rSh: 0.18, pitch: 1.05, rCuff: 0.07 }); }, 0, 0.86, 0);
+      const armR = group(() => { sculptWideArm(1,  0, mat("#7E7A74"), mat("#8E9690"), { rSh: 0.18, pitch: 1.05, rCuff: 0.07 }); }, 0, 0.86, 0);
+      TICK.push((ms) => {
+        const trg = camTrigger(ms, 21000, 27200, 800);
+        const w = Math.sin((ms / ANIM_PERIOD) * (20 + Math.round(trg * 16)) * Math.PI * 2);
+        armL.rotation.x = w * (0.35 + 0.55 * trg); armR.rotation.x = -w * (0.35 + 0.55 * trg);
+        graspSinner.rotation.z = -0.35 + w * (0.12 + 0.18 * trg);
+      });
+    }, 1.25, 1.25, 2.55, -0.35);
+    for (let ti = -2; ti <= 2; ti++) tube([[1.45, 2.05, 2.45], [1.02, 1.95 + ti * 0.18, 2.88 - Math.abs(ti) * 0.05]], 0.085, boneClaw, 6);
+
+    const impGuards = [[2.85, 6.2, 0.45, -0.4], [-2.55, 8.9, 0.15, 0.5]].map(([ix, iy, iz, iry]) => ({
+      mesh: folkCrowdFigure("impGuard", { x: ix, y: iy, z: iz, ry: iry, eye: "#FF4224", s: 0.92 }), iy
+    }));
+    TICK.push((ms) => {
+      const trg = camTrigger(ms, 21000, 27200, 800);
+      const scan = Math.sin((ms / ANIM_PERIOD) * 12 * Math.PI * 2) * 0.24;
+      eyeNodes.forEach((e) => { e.rotation.y = scan; });
+      impGuards.forEach((ig, k) => {
+        ig.mesh.position.y = ig.iy + Math.abs(Math.sin((ms / ANIM_PERIOD) * 24 * Math.PI * 2 + k)) * 0.28 * trg;
+      });
+    });
+
+    box(2.1, 1.25, 1.4, kDark, 0, 8.55, 0.72);
+    const kp = plaque("鬼王", 1.65, 0.96, 0.22, "#222B3E", "#FFD46E", "#8A241E", { cw: 240, ch: 140, fs: 88, glow: true, mult: 0.92 });
+    kp.position.set(0, 8.55, 1.48); G.add(kp);
+    for (const sx of [-1, 1]) {
+      tube([[sx * 1.6, 8.8, 0.55], [sx * 2.4, 10.2, 0.25], [sx * 2.7, 11.4, -0.35]], 0.32, kDark, 10);
+      for (let hi = 0; hi < 3; hi++) {
+        put(new THREE.Mesh(new THREE.ConeGeometry(0.55, 2.4, 5), kDark), sx * (2.6 + hi * 0.45), 7.8 - hi * 1.2, -0.35 - hi * 0.3, 0, 0, sx * (0.25 + hi * 0.12));
+      }
+    }
+    cyl(0.65, 0.85, 4.4, kDark, -4.25, 4.9, 0.75, 6);
+    const gc = plaque("丰都鬼城", 0.98, 3.35, 0.24, "#202A3E", "#FF5644", "#7C8BA6", { vert: true, cw: 140, ch: 460, fs: 92, glow: true, mult: 0.90 });
+    gc.position.set(-4.25, 5.5, 1.50); G.add(gc);
+  }, -22.1, gy, -27.2, 0.40);
+  gFace.userData.noMerge = true;
+}
+
+// 右侧山脊 9 洞合祀完整“十八层地狱”(1~18 层一一俱全，每洞均有动态行刑鬼卒+受罚罪魂泥塑群像)
+{
+  const hellMaskTex = ghostFaceTex(1);
+  const rockD = mat("#20293E"), rockM = mat("#2D3954"), rockL = mat("#425274"), ironM = mat("#1E222E"), goldM = mat(C.gold);
+  const sinCloth = mat("#928D84"), sinSkin = mat("#9AA3A0"), iceSin = mat("#6BA8C4"), iceM = mat("#78D2F0"), woodM = mat(C.timberMid);
+  const CAVES = [
+    { name: "一拔舌·二剪刀", x: 20.6, y: 21.0, z: -36.0, ry: -0.45, w: 4.5, col: "#2E8B92", mult: 0.86, kind: "tongue" },
+    { name: "三铁树·四孽镜", x: 22.8, y: 19.2, z: -33.2, ry: -0.58, w: 4.5, col: "#3898A8", mult: 0.86, kind: "irontree" },
+    { name: "五蒸笼·六铜柱", x: 20.3, y: 17.4, z: -30.4, ry: -0.38, w: 4.5, col: "#CC6A22", mult: 0.96, kind: "pillar" },
+    { name: "七刀山·八冰山", x: 22.7, y: 15.6, z: -27.6, ry: -0.56, w: 4.5, col: "#449EC8", mult: 0.90, kind: "bladeice" },
+    { name: "九油锅·十牛坑", x: 20.1, y: 13.8, z: -24.8, ry: -0.40, w: 4.6, col: "#E2621A", mult: 1.02, kind: "oilbull" },
+    { name: "十一石压·十二舂臼", x: 22.6, y: 12.0, z: -22.0, ry: -0.54, w: 4.5, col: "#C85224", mult: 0.96, kind: "crushmortar" },
+    { name: "十三血池·十四枉死", x: 20.2, y: 10.2, z: -19.2, ry: -0.42, w: 4.6, col: "#B82220", mult: 1.00, kind: "bloodcage" },
+    { name: "十五磔刑·十六火山", x: 22.6, y: 8.5,  z: -16.4, ry: -0.55, w: 4.5, col: "#DF461C", mult: 1.04, kind: "sawvolcano" },
+    { name: "十七石磨·十八阿鼻", x: 20.5, y: 6.8,  z: -13.6, ry: -0.44, w: 4.7, col: "#FF3818", mult: 1.08, kind: "millabyss" }
+  ];
+
+  const hellWarden = (typeIdx, sx, sy, sz, ry) => {
+    let armL, armR, headG;
+    const g = group(() => {
+      if (typeIdx === 0) {
+        /* 赤发青面夜叉 (cyan torso, tiger kilt sash, spiked crimson hair) */
+        const sk = mat("#2B6A72"), kilt = mat("#9C581E"), hairM = mat("#B82620");
+        sculptLatheRobe(0.20, 0.17, 0.25, 0.86, kilt, { sashM: mat("#D49B3E"), boots: false, y0: 0.04 });
+        box(0.32, 0.34, 0.20, sk, 0, 0.72, 0.02);
+        headG = group(() => {
+          sculptOvalHead(sk, 0, { r: 0.135, glowEyeC: "#FFE048", browAng: -0.4, mouthW: 0.54 });
+          for (const hs of [-0.07, 0, 0.07]) put(new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.20, 4), hairM), hs, 0.17, -0.02, -0.2, 0, -hs * 2.5);
+        }, 0, 1.06, 0);
+        armL = group(() => { sculptWideArm(-1, 0, sk, sk, { rSh: 0.20, pitch: 0.45, rCuff: 0.065 }); }, 0, 0.88, 0);
+        armR = group(() => { sculptWideArm(1,  0, sk, sk, { rSh: 0.20, pitch: 0.45, rCuff: 0.065 }); }, 0, 0.88, 0);
+      } else if (typeIdx === 1) {
+        /* 独角赤鬼力士 (hulking crimson torso, single horn, iron cuffs) */
+        const sk = mat("#8C241E"), armr = mat("#1C202E");
+        sculptLatheRobe(0.24, 0.21, 0.30, 0.92, armr, { sashM: mat("#C89538"), y0: 0.04 });
+        box(0.42, 0.38, 0.26, sk, 0, 0.78, 0.02);
+        headG = group(() => {
+          sculptOvalHead(sk, 0, { r: 0.148, sx: 1.08, glowEyeC: "#FFAE32", browAng: -0.42, mouthW: 0.56 });
+          put(new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.24, 5), mat("#E8EEF6")), 0, 0.19, 0.08, 0.25, 0, 0);
+        }, 0, 1.12, 0);
+        armL = group(() => { sculptWideArm(-1, 0, sk, sk, { rSh: 0.24, pitch: 0.42, rCuff: 0.08 }); }, 0, 0.92, 0);
+        armR = group(() => { sculptWideArm(1,  0, sk, sk, { rSh: 0.24, pitch: 0.42, rCuff: 0.08 }); }, 0, 0.92, 0);
+      } else if (typeIdx === 2) {
+        /* 黑甲牛角狱卒 (dark lamellar armor, curved bull horns, crimson belt) */
+        const armr = mat("#1E2434"), sk = mat("#4B3632");
+        sculptLatheRobe(0.21, 0.18, 0.27, 0.88, armr, { sashM: mat("#8A241E"), collarM: goldM, y0: 0.04 });
+        headG = group(() => {
+          sculptOvalHead(sk, 0, { r: 0.135, glowEyeC: "#FFB347", browAng: -0.35 });
+          for (const tx of [-1, 1]) tube([[tx * 0.09, 0.10, 0], [tx * 0.19, 0.24, 0.05]], 0.024, mat("#D4DAE4"), 5);
+        }, 0, 1.06, 0);
+        armL = group(() => { sculptWideArm(-1, 0, armr, sk, { rSh: 0.21, pitch: 0.48, rCuff: 0.075 }); }, 0, 0.88, 0);
+        armR = group(() => { sculptWideArm(1,  0, armr, sk, { rSh: 0.21, pitch: 0.48, rCuff: 0.075 }); }, 0, 0.88, 0);
+      } else if (typeIdx === 3) {
+        /* 绿皮鹰嘴小鬼 (hunched olive skin, hooked nose, yellow tunic vest) */
+        const sk = mat("#4C6638"), vest = mat("#A87A24");
+        sculptLatheRobe(0.17, 0.15, 0.22, 0.76, vest, { sashM: mat("#241C16"), y0: 0.04 });
+        headG = group(() => {
+          sculptOvalHead(sk, 0, { r: 0.125, glowEyeC: "#FFE854", browAng: -0.32 });
+          put(new THREE.Mesh(new THREE.ConeGeometry(0.036, 0.16, 4), sk), 0, -0.02, 0.15, 1.35, 0, 0);
+        }, 0, 0.94, 0.04);
+        armL = group(() => { sculptWideArm(-1, 0, vest, sk, { rSh: 0.18, pitch: 0.52, rCuff: 0.065 }); }, 0, 0.78, 0);
+        armR = group(() => { sculptWideArm(1,  0, vest, sk, { rSh: 0.18, pitch: 0.52, rCuff: 0.065 }); }, 0, 0.78, 0);
+      } else if (typeIdx === 4) {
+        /* 紫面獠牙鬼吏 (violet bailiff robe, slanted black judge cap, ivory tusks) */
+        const sk = mat("#4A3458"), rbM = mat("#361E46");
+        sculptLatheRobe(0.20, 0.18, 0.26, 0.88, rbM, { sashM: goldM, collarM: mat("#8A241E"), y0: 0.04 });
+        headG = group(() => {
+          sculptOvalHead(sk, 0, { r: 0.132, glowEyeC: "#2EF2D6", browAng: -0.35, mouthW: 0.50 });
+          cyl(0.11, 0.13, 0.12, ironM, 0, 0.14, 0, 8);
+          for (const sx of [-0.04, 0.04]) put(new THREE.Mesh(new THREE.ConeGeometry(0.015, 0.06, 4), mat("#F0F4FA")), sx, -0.06, 0.12, Math.PI, 0, 0);
+        }, 0, 1.06, 0);
+        armL = group(() => { sculptWideArm(-1, 0, rbM, sk, { rSh: 0.20, pitch: 0.42, rCuff: 0.08 }); }, 0, 0.88, 0);
+        armR = group(() => { sculptWideArm(1,  0, rbM, sk, { rSh: 0.20, pitch: 0.42, rCuff: 0.08 }); }, 0, 0.88, 0);
+      } else {
+        /* 金睛骷髅鬼役 (bone ribs, pale skull head, blazing amber sockets) */
+        const bone = mat("#D4CCB8"), cloth = mat("#202430");
+        sculptLatheRobe(0.16, 0.14, 0.21, 0.82, cloth, { sashM: mat("#7E201A"), y0: 0.04 });
+        for (let r = 0; r < 3; r++) box(0.26, 0.035, 0.18, bone, 0, 0.62 + r * 0.08, 0.02);
+        headG = group(() => {
+          sculptOvalHead(bone, 0, { r: 0.125, glowEyeC: "#FF7824", mouthW: 0.48, mouthM: mat("#12080A") });
+        }, 0, 1.02, 0);
+        armL = group(() => { sculptWideArm(-1, 0, cloth, bone, { rSh: 0.18, pitch: 0.48, rCuff: 0.06 }); }, 0, 0.86, 0);
+        armR = group(() => { sculptWideArm(1,  0, cloth, bone, { rSh: 0.18, pitch: 0.48, rCuff: 0.06 }); }, 0, 0.86, 0);
+      }
+    }, sx, sy, sz, ry);
+    return { g, armL, armR, headG };
+  };
+
+  const hellSinner = (styleIdx, sx, sy, sz, ry) => {
+    let armL, armR, headG;
+    const styles = [
+      { cloth: "#482652", skin: "#C8A888", collar: "#D4DAE4", cangue: false, hat: true },  /* 0 贪官 */
+      { cloth: "#28645C", skin: "#D2B8BA", collar: "#E4D8CE", tongue: true },             /* 1 长舌妇 */
+      { cloth: "#7A5C2E", skin: "#C29C74", collar: "#C89538", hat: false },               /* 2 奸商 */
+      { cloth: "#4E88A8", skin: "#74B8D4", collar: "#BCE4F6", ice: true },                /* 3 寒冰囚 */
+      { cloth: "#7E7872", skin: "#9EA6A2", collar: "#3C3630", cangue: true },             /* 4 戴枷囚 */
+      { cloth: "#8C3028", skin: "#B89A8A", collar: "#2A2020", hairDown: true },           /* 5 蓬发恶魂 */
+    ];
+    const st = styles[styleIdx % styles.length];
+    const cm = mat(st.cloth), sk = mat(st.skin);
+    const g = group(() => {
+      sculptLatheRobe(0.15, 0.13, 0.20, 0.68, cm, { collarM: mat(st.collar), boots: false, y0: 0.04 });
+      headG = group(() => {
+        sculptOvalHead(sk, 0, { r: 0.115, mouthW: 0.46, mouthM: mat("#240A0C"), glowEyeC: st.ice ? "#8AF2FF" : null });
+        if (st.hat) { cyl(0.09, 0.11, 0.10, mat("#161822"), 0, 0.11, 0, 8); box(0.24, 0.025, 0.02, mat("#161822"), 0, 0.11, -0.02, 0, 0, 0.28); }
+        if (st.tongue) box(0.04, 0.22, 0.02, mat("#C4262A"), 0, -0.14, 0.11, 0, -0.2);
+      }, 0, 0.85, 0);
+      if (st.cangue) { box(0.46, 0.05, 0.36, woodM, 0, 0.72, 0.04); box(0.16, 0.06, 0.16, mat("#2A1812"), 0, 0.73, 0.04); }
+      armL = group(() => { sculptWideArm(-1, 0, cm, sk, { rSh: 0.15, upperL: 0.18, foreL: 0.18, pitch: 0.55, rCuff: 0.065 }); }, 0, 0.66, 0);
+      armR = group(() => { sculptWideArm(1,  0, cm, sk, { rSh: 0.15, upperL: 0.18, foreL: 0.18, pitch: 0.55, rCuff: 0.065 }); }, 0, 0.66, 0);
+    }, sx, sy, sz, ry);
+    return { g, armL, armR, headG };
+  };
+
+  CAVES.forEach((cv, idx) => {
+    const Hret = Math.max(2.6, cv.y - terrainH(cv.x, cv.z) + 2.2);
+    const cg = group(() => {
+      cyl(cv.w * 0.56, cv.w * 0.64, 0.42, rockL, 0, -0.21, 0.24, 7);
+      cyl(cv.w * 0.52, cv.w * 0.74, Hret, rockD, 0, -Hret * 0.5 - 0.3, -0.18, 7);
+      for (const [bx, by, bz, rt, rb0, h0, rz] of [
+        [-cv.w * 0.48, 1.35, -0.82, 0.42, 0.60, 2.75, 0.14],
+        [ cv.w * 0.48, 1.35, -0.82, 0.42, 0.62, 2.75, -0.16],
+        [ 0.0, 2.72, -0.85, 1.05, 1.42, 0.92, 0.04]
+      ]) {
+        const arc = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb0, h0, 6), rockM);
+        arc.position.set(bx, by, bz); arc.rotation.z = rz; G.add(arc);
+      }
+      for (const sx of [-1.1, -0.4, 0.4, 1.1]) {
+        put(new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.52, 5), rockL), sx, 2.18, -0.35, Math.PI, 0, 0);
+      }
+      const cavePl = new THREE.PointLight(cv.col, 3.8, 6.8, 1.4); cavePl.position.set(0, 1.55, 0.85); G.add(cavePl);
+      const glowBack = new THREE.Mesh(new THREE.SphereGeometry(cv.w * 0.38, 12, 10), hdrBasic(cv.col, cv.mult));
+      glowBack.scale.set(1.18, 0.88, 0.40); glowBack.position.set(0, 1.15, -0.78); glowBack.userData.noShadow = true; G.add(glowBack); GLOW.push(glowBack);
+
+      /* 9座各具机关与多彩鬼卒罪魂的专属行刑交互场面 (全由 hellTrig 放大联动) */
+      if (cv.kind === "tongue") {
+        /* 1. 一拔舌·二剪刀: 铰链铁钳拉扯红舌 + 双刃X型巨剪绞合 */
+        const sin = hellSinner(1, -0.68, 0.02, 0.32, 0.45);
+        const dem = hellWarden(0, -0.05, 0.02, 0.38, -0.55);
+        const tongueEl = box(0.06, 0.05, 0.44, mat("#D2262A"), -0.42, 0.78, 0.34);
+        const tongs = box(0.55, 0.04, 0.06, mat("#98A4BC"), -0.18, 0.78, 0.36);
+        const b1 = box(0.06, 1.12, 0.14, mat("#B8C4D8"), 0.92, 0.65, 0.18);
+        const b2 = box(0.06, 1.12, 0.14, mat("#B8C4D8"), 0.92, 0.65, 0.22);
+        const impS = hellWarden(3, 1.15, 0.02, 0.44, -0.45);
+        TICK.push((ms) => {
+          const trg = camTrigger(ms, 61000, 72400, 800);
+          const u = (0.32 + 0.68 * trg) * Math.sin((ms / ANIM_PERIOD) * 20 * Math.PI * 2);
+          dem.armL.rotation.x = -0.35 + u * 0.45; dem.armR.rotation.x = -0.35 + u * 0.45;
+          tongs.position.x = -0.18 + Math.abs(u) * 0.22;
+          tongueEl.scale.z = 1.0 + Math.abs(u) * 0.95;
+          sin.headG.rotation.x = -Math.abs(u) * 0.35;
+          b1.rotation.z = 0.22 + Math.abs(u) * 0.38; b2.rotation.z = -0.22 - Math.abs(u) * 0.38;
+          impS.armL.rotation.x = u * 0.55;
+        });
+      } else if (cv.kind === "irontree") {
+        /* 2. 三铁树·四孽镜: 赤鬼挥鞭抽打挂树奸商 + 紫吏映照孽镜照出贪官躲袖 */
+        cyl(0.10, 0.18, 1.85, ironM, -0.82, 0.92, 0.15, 8);
+        for (const [bh, bz, bl] of [[1.15, -0.1, 0.65], [1.45, 0.15, -0.55]]) put(new THREE.Mesh(new THREE.ConeGeometry(0.09, bl, 4), mat("#9AA4B8")), -0.82 + bl * 0.4, bh, 0.15 + bz, 0, 0, bl > 0 ? -1.1 : 1.1);
+        const mer = hellSinner(2, -0.58, 0.38, 0.28, 0.3);
+        const whipDem = hellWarden(1, -0.18, 0.02, 0.52, -0.65);
+        const whip = box(0.04, 0.72, 0.04, mat("#D48A34"), -0.38, 1.05, 0.42);
+        for (const sx of [0.35, 1.05]) cyl(0.045, 0.065, 1.45, goldM, sx, 0.72, 0.12, 8);
+        put(new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.05, 8, 16), goldM), 0.70, 1.12, 0.14);
+        const mir = new THREE.Mesh(new THREE.CircleGeometry(0.34, 16), hdrBasic(C.ghostCyan, 0.96));
+        mir.position.set(0.70, 1.12, 0.17); mir.userData.noShadow = true; G.add(mir); GLOW.push(mir);
+        const beamMat = new THREE.MeshBasicMaterial({ color: "#36F2D6", transparent: true, opacity: 0.25, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+        const beam = new THREE.Mesh(new THREE.ConeGeometry(0.32, 1.25, 10, 1, true), beamMat);
+        beam.position.set(0.70, 0.85, 0.52); beam.rotation.x = Math.PI * 0.45; beam.userData.noShadow = true; G.add(beam); NOINK.push(beam);
+        const offSin = hellSinner(0, 0.68, 0.02, 0.72, 2.8);
+        TICK.push((ms) => {
+          const trg = camTrigger(ms, 61000, 72400, 800);
+          const u = (0.32 + 0.68 * trg) * Math.sin((ms / ANIM_PERIOD) * 18 * Math.PI * 2);
+          whipDem.armR.rotation.x = -0.35 + u * 0.72;
+          whip.rotation.x = u * 0.65; mer.g.rotation.z = Math.max(0, u) * 0.18;
+          offSin.armL.rotation.x = -0.55 - Math.abs(u) * 0.45;
+          beamMat.opacity = 0.12 + Math.abs(u) * 0.35;
+        });
+      } else if (cv.kind === "pillar") {
+        /* 3. 五蒸笼·六铜柱: 绿小鬼揭开蒸笼冒热气 + 抱灼铜柱罪魂痉挛 + 牛角狱卒捅火叉 */
+        const cp = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.29, 1.85, 14), hdrBasic("#E85224", 1.04));
+        put(cp, -0.45, 0.92, 0.16); GLOW.push(cp);
+        for (let r = 0; r < 5; r++) put(new THREE.Mesh(new THREE.TorusGeometry(0.31, 0.04, 6, 12), ironM), -0.45, 0.38 + r * 0.30, 0.16, 1.3);
+        const sin = hellSinner(4, -0.18, 0.02, 0.30, -0.75);
+        const demFork = hellWarden(2, 0.32, 0.02, 0.56, -0.65);
+        cyl(0.42, 0.44, 0.50, mat("#5C3D28"), 0.92, 0.25, 0.22, 12);
+        const lid = cyl(0.44, 0.42, 0.15, mat("#845A3B"), 0.92, 0.56, 0.22, 12);
+        const steam = new THREE.Mesh(new THREE.SphereGeometry(0.24, 8, 6), new THREE.MeshBasicMaterial({ color: "#D6ECFA", transparent: true, opacity: 0.42, depthWrite: false }));
+        put(steam, 0.92, 0.62, 0.22); steam.userData.noShadow = true; NOINK.push(steam);
+        const steamSin = hellSinner(2, 0.92, 0.22, 0.22, 0.2);
+        const impLid = hellWarden(3, 1.32, 0.02, 0.52, -0.8);
+        TICK.push((ms) => {
+          const trg = camTrigger(ms, 61000, 72400, 800);
+          const w = Math.sin((ms / ANIM_PERIOD) * 20 * Math.PI * 2);
+          const lift = (0.30 + 0.70 * trg) * Math.max(0, w);
+          sin.g.rotation.z = w * (0.06 + 0.14 * trg);
+          demFork.armL.rotation.x = -0.3 + w * 0.38;
+          lid.position.y = 0.56 + lift * 0.42; lid.rotation.z = -lift * 0.35;
+          steam.position.y = 0.68 + lift * 0.75; steam.scale.setScalar(0.5 + lift * 1.1);
+          steamSin.g.position.y = 0.22 + lift * 0.32;
+          impLid.armL.rotation.x = -0.45 * lift;
+        });
+      } else if (cv.kind === "bladeice") {
+        /* 4. 七刀山·八冰山: 骷髅狱役长戟刺赶攀刀山罪魂 + 青面夜叉冰镐敲冰柱砸寒囚 */
+        for (const [kx, kh, kr] of [[-1.18, 1.35, 0.14], [-0.74, 1.72, -0.08], [-0.30, 1.30, 0.12]]) put(new THREE.Mesh(new THREE.ConeGeometry(0.20, kh, 4), mat("#A8B4C8")), kx, kh * 0.5, 0.16, 0, 0, kr);
+        const climber = hellSinner(4, -0.74, 0.42, 0.36, -0.2);
+        const skel = hellWarden(5, -0.18, 0.02, 0.55, -0.55);
+        for (const [ix, ih, rz] of [[0.42, 1.35, 0.18], [0.80, 1.75, -0.06], [1.18, 1.35, -0.22]]) put(new THREE.Mesh(new THREE.ConeGeometry(0.24, ih, 5), iceM), ix, ih * 0.5, 0.16, 0, 0, rz);
+        const froz = hellSinner(3, 0.80, 0.18, 0.34, 0.15);
+        const iceDem = hellWarden(0, 1.25, 0.02, 0.52, -0.65);
+        const iceDrop = put(new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.48, 5), iceM), 0.80, 1.65, 0.34, Math.PI, 0, 0);
+        TICK.push((ms) => {
+          const trg = camTrigger(ms, 61000, 72400, 800);
+          const t = (ms / ANIM_PERIOD) * 18 * Math.PI * 2;
+          const amp = 0.35 + 0.65 * trg;
+          climber.g.position.y = 0.42 + Math.abs(Math.sin(t)) * 0.24 * amp;
+          climber.armL.rotation.x = Math.sin(t) * 0.6 * amp; climber.armR.rotation.x = -Math.sin(t) * 0.6 * amp;
+          skel.armR.rotation.x = -0.35 + Math.sin(t) * 0.45 * amp;
+          froz.g.rotation.z = Math.sin(t * 2.5) * 0.10 * amp;
+          iceDem.armR.rotation.x = -0.45 - Math.max(0, Math.sin(t)) * 0.65 * amp;
+          iceDrop.position.y = 1.75 - (((ms / ANIM_PERIOD) * 12) % 1) * 0.85 * amp;
+        });
+      } else if (cv.kind === "oilbull") {
+        /* 5. 九油锅·十牛坑: 赤鬼力士双臂杠杆叉按滚沸油锅罪魂 + 青铜铁牛低头猛顶闪避囚徒 */
+        lathe([[0, 0], [0.56, 0.06], [0.72, 0.50], [0.58, 0.84], [0.68, 0.94], [0, 0.94]], ironM, -0.48, 0.06, 0.22, 14);
+        const oil = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.58, 0.08, 14), hdrBasic("#FF8B28", 1.05));
+        put(oil, -0.48, 0.96, 0.22); GLOW.push(oil);
+        const boil = hellSinner(0, -0.48, 0.58, 0.22, 0.2);
+        const prod = hellWarden(1, 0.35, 0.02, 0.45, -0.75);
+        const fork = cyl(0.025, 0.025, 1.35, mat("#A8B4C8"), -0.05, 1.05, 0.35, 6); fork.rotation.z = 0.65;
+        const bull = group(() => {
+          rb(0.54, 0.36, 0.30, 0.08, mat("#5C3C2A"), 0, 0.28, 0);
+          box(0.22, 0.20, 0.22, mat("#5C3C2A"), -0.32, 0.36, 0);
+          for (const sz of [-0.09, 0.09]) put(new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.18, 5), goldM), -0.42, 0.46, sz, 0, 0, 0.85);
+        }, 1.05, 0.02, 0.30, -0.2);
+        const dodge = hellSinner(5, 0.55, 0.02, 0.65, 1.4);
+        TICK.push((ms) => {
+          const trg = camTrigger(ms, 61000, 72400, 800);
+          const w = Math.sin((ms / ANIM_PERIOD) * 20 * Math.PI * 2);
+          const amp = 0.35 + 0.65 * trg;
+          boil.g.position.y = 0.58 + w * 0.18 * amp;
+          boil.armL.rotation.x = -0.8 + w * 0.5 * amp; boil.armR.rotation.x = -0.8 - w * 0.5 * amp;
+          prod.armL.rotation.x = -0.2 + w * 0.4 * amp; fork.position.y = 1.05 + w * 0.14 * amp;
+          bull.position.x = 1.05 - Math.max(0, w) * 0.28 * amp;
+          dodge.g.rotation.z = Math.max(0, w) * 0.26 * amp;
+        });
+      } else if (cv.kind === "crushmortar") {
+        /* 6. 十一石压·十二舂臼: 绞盘坠巨石压跪囚 + 绿小鬼跷跷板脚踏碓杵舂臼 */
+        const sinCr = hellSinner(4, -0.68, 0.02, 0.32, 0.2);
+        const boulder = put(new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.56, 0.62, 6), rockL), -0.68, 1.15, 0.28);
+        const crankDem = hellWarden(2, -0.15, 0.02, 0.48, -0.45);
+        lathe([[0, 0], [0.38, 0.05], [0.46, 0.55], [0.32, 0.55], [0.24, 0.22], [0, 0.22]], mat("#6C7892"), 0.72, 0.02, 0.24, 12);
+        const morSin = hellSinner(2, 0.72, 0.22, 0.24, 0);
+        const lever = group(() => {
+          box(1.15, 0.07, 0.09, woodM, 0, 0, 0);
+          cyl(0.06, 0.10, 0.65, woodM, -0.48, -0.32, 0, 8);
+        }, 1.18, 0.98, 0.24);
+        const stompImp = hellWarden(3, 1.62, 0.02, 0.24, -1.55);
+        TICK.push((ms) => {
+          const trg = camTrigger(ms, 61000, 72400, 800);
+          const u = (Math.sin((ms / ANIM_PERIOD) * 18 * Math.PI * 2) + 1) * 0.5;
+          const amp = 0.35 + 0.65 * trg;
+          boulder.position.y = 0.64 + (1 - u * amp) * 0.54;
+          sinCr.g.scale.y = 1.0 - u * 0.22 * amp;
+          crankDem.armR.rotation.x = Math.sin((ms / ANIM_PERIOD) * 18 * Math.PI * 2) * 0.55 * amp;
+          lever.rotation.z = (u - 0.5) * 0.55 * amp;
+          stompImp.g.position.y = 0.02 + (1 - u) * 0.18 * amp;
+          morSin.armL.rotation.x = -0.6 - u * 0.4 * amp;
+        });
+      } else if (cv.kind === "bloodcage") {
+        /* 7. 十三血池·十四枉死: 青面夜叉手持竹篙按压沉浮呼救罪魂 + 紫面鬼吏摇晃悬空死囚铁笼 */
+        const bp = new THREE.Mesh(new THREE.CylinderGeometry(0.92, 0.98, 0.12, 16), hdrBasic("#B81C18", 1.02));
+        put(bp, -0.58, 0.06, 0.25); GLOW.push(bp);
+        const swimmer1 = hellSinner(5, -0.82, 0.02, 0.24, 0.2);
+        const swimmer2 = hellSinner(1, -0.35, 0.02, 0.34, -0.3);
+        const yaksha = hellWarden(0, -0.05, 0.02, 0.54, -0.85);
+        const pole = cyl(0.022, 0.022, 1.35, woodM, -0.35, 0.72, 0.42, 6); pole.rotation.z = 0.65;
+        const cagePivot = group(() => {
+          box(0.95, 0.08, 0.85, ironM, 0, -0.15, 0);
+          box(0.95, 0.08, 0.85, ironM, 0, -1.25, 0);
+          for (const cx of [-0.36, -0.12, 0.12, 0.36]) cyl(0.022, 0.022, 1.15, ironM, cx, -0.70, 0.36, 6);
+          hellSinner(4, 0, -1.22, 0.02, 0);
+        }, 0.85, 1.62, 0.25);
+        const bailiff = hellWarden(4, 1.38, 0.02, 0.48, -0.85);
+        TICK.push((ms) => {
+          const trg = camTrigger(ms, 61000, 72400, 800);
+          const w = Math.sin((ms / ANIM_PERIOD) * 16 * Math.PI * 2);
+          const amp = 0.35 + 0.65 * trg;
+          swimmer1.g.position.y = -0.24 + w * 0.14 * amp;
+          swimmer2.g.position.y = -0.24 - w * 0.14 * amp;
+          yaksha.armL.rotation.x = -0.35 + w * 0.45 * amp; pole.rotation.z = 0.65 + w * 0.25 * amp;
+          cagePivot.rotation.z = w * 0.18 * amp;
+          bailiff.armR.rotation.x = -0.4 + Math.max(0, -w) * 0.55 * amp;
+        });
+      } else if (cv.kind === "sawvolcano") {
+        /* 8. 十五磔刑·十六火山: 双鬼互曳长锯分磔 + 火山喷发炙球灼烧跳脚囚徒 */
+        box(0.08, 1.55, 0.08, woodM, -1.05, 0.78, 0.18); box(0.08, 1.55, 0.08, woodM, -0.25, 0.78, 0.18);
+        box(0.95, 0.10, 0.10, woodM, -0.65, 1.50, 0.18);
+        const rackSin = hellSinner(0, -0.65, 0.14, 0.22, 0);
+        const saw = box(1.22, 0.14, 0.04, mat("#B8C2D4"), -0.65, 0.90, 0.34);
+        const impL = hellWarden(3, -1.22, 0.02, 0.38, 1.45);
+        const impR = hellWarden(5, -0.08, 0.02, 0.38, -1.45);
+        put(new THREE.Mesh(new THREE.ConeGeometry(0.58, 0.95, 7), rockD), 0.92, 0.48, 0.18);
+        const lava = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.75, 6), hdrBasic("#FF4D1E", 1.06));
+        put(lava, 0.92, 1.12, 0.18); GLOW.push(lava);
+        const hopSin = hellSinner(5, 1.38, 0.02, 0.35, -0.4);
+        const bombs = [0, 1, 2].map((b) => {
+          const m = new THREE.Mesh(new THREE.SphereGeometry(0.10, 7, 5), hdrBasic("#FFA028", 1.18));
+          m.userData.noShadow = true; G.add(m); NOINK.push(m); GLOW.push(m); return m;
+        });
+        TICK.push((ms) => {
+          const trg = camTrigger(ms, 61000, 72400, 800);
+          const w = Math.sin((ms / ANIM_PERIOD) * 24 * Math.PI * 2);
+          const amp = 0.35 + 0.65 * trg;
+          saw.position.x = -0.65 + w * 0.28 * amp;
+          impL.g.rotation.z = -w * 0.22 * amp; impR.g.rotation.z = w * 0.22 * amp;
+          rackSin.headG.rotation.z = w * 0.15 * amp;
+          hopSin.g.position.y = 0.02 + Math.abs(Math.sin((ms / ANIM_PERIOD) * 32 * Math.PI * 2)) * 0.24 * amp;
+          bombs.forEach((bm, bi) => {
+            const u = ((ms / ANIM_PERIOD) * 14 + bi / 3) % 1;
+            bm.position.set(0.92 + Math.sin(bi * 2) * 0.32 * u, 1.15 + Math.sin(u * Math.PI) * 1.15 * amp, 0.18 + Math.cos(bi) * 0.2 * u);
+            bm.scale.setScalar((1 - u * 0.5) * amp);
+          });
+        });
+      } else {
+        /* 9. 十七石磨·十八阿鼻: 鬼推巨磨绕轴公转碾磨罪魂 + 阿鼻烈焰倒悬自转 */
+        cyl(0.62, 0.66, 0.42, rockL, -0.62, 0.21, 0.24, 16);
+        const topMill = group(() => {
+          cyl(0.60, 0.62, 0.42, mat("#7886A0"), 0, 0, 0, 16);
+          box(1.48, 0.09, 0.09, woodM, 0, 0.05, 0.0);
+        }, -0.62, 0.65, 0.24);
+        const millSin = hellSinner(0, -0.62, 0.86, 0.24, 0);
+        const pushBrute = hellWarden(1, -0.62, 0.02, 0.24, 0);
+        pushBrute.g.position.set(0, 0, 0.88);
+        const pushPivot = group(() => {
+          G.add(pushBrute.g);
+          pushBrute.g.position.set(0.75, 0.02, 0.18);
+          pushBrute.g.rotation.y = 0.0;
+        }, -0.62, 0, 0.24);
+        const spinSin = group(() => {
+          const s = hellSinner(5, 0, 0, 0, 0); s.g.rotation.x = Math.PI;
+        }, 0.92, 1.72, 0.20);
+        const flames = [[0.52, 1.15, "#FF5222"], [0.92, 1.55, "#FF8A2C"], [1.30, 1.05, "#E2321A"]].map(([fx, fh, fc]) => {
+          const fl = new THREE.Mesh(new THREE.ConeGeometry(0.28, fh, 6), hdrBasic(fc, 1.06));
+          put(fl, fx, fh * 0.5, 0.14); GLOW.push(fl); return fl;
+        });
+        TICK.push((ms) => {
+          const trg = camTrigger(ms, 61000, 72400, 800);
+          const rot = ((ms / ANIM_PERIOD) * (6 + Math.round(trg * 4))) * Math.PI * 2;
+          topMill.rotation.y = rot; pushPivot.rotation.y = rot;
+          spinSin.rotation.y = -rot * 1.5;
+          millSin.g.scale.y = 0.9 + Math.sin(rot * 2) * 0.12;
+          flames.forEach((f, fi) => { f.scale.y = 0.82 + trg * 0.35 + Math.sin(rot * 4 + fi) * 0.18; });
+        });
+      }
+
+      /* 洞口立石名碑 (双层编号全称清晰标注 1–18 层，奇数居右前外沿、偶数居左前外沿彻底避开岩台遮挡) */
+      const steleSide = idx % 2 === 1 ? 1 : -1;
+      const stele = plaque(cv.name, 0.76, 1.98, 0.16, "#181E2E", "#FFE48E", "#7C88A4", { vert: true, cw: 136, ch: 400, fs: 42, glow: true, mult: 1.02 });
+      stele.position.set(steleSide * cv.w * 0.49, 1.72, 1.46); stele.rotation.y = steleSide * -0.28; G.add(stele);
+
+      if (idx === 0) {
+        const hGate = plaque("十八层地狱", 3.5, 0.92, 0.2, "#1A1116", "#FFBA52", "#8A241E", { cw: 560, ch: 160, fs: 86, glow: true, mult: 0.96 });
+        hGate.position.set(0, 3.62, 0.52); G.add(hGate);
+        const gm = new THREE.Mesh(new THREE.CircleGeometry(0.55, 20), hdrMapBasic(hellMaskTex, 0.82));
+        gm.position.set(0, 4.52, 0.52); G.add(gm); GLOW.push(gm);
+        const warn1 = plaque("善恶昭彰", 0.58, 1.42, 0.14, "#241614", "#F2CE74", "#8A241E", { vert: true, cw: 110, ch: 280, fs: 54, glow: true, mult: 0.90 });
+        warn1.position.set(cv.w * 0.56, 1.45, 1.15); warn1.rotation.y = -0.25; G.add(warn1);
+      }
+      if (idx === CAVES.length - 1) {
+        const warn2 = plaque("回头是岸", 0.58, 1.42, 0.14, "#241614", "#F2CE74", "#8A241E", { vert: true, cw: 110, ch: 280, fs: 54, glow: true, mult: 0.90 });
+        warn2.position.set(cv.w * 0.56, 1.38, 1.18); warn2.rotation.y = -0.25; G.add(warn2);
+      }
+    }, cv.x, cv.y, cv.z, cv.ry);
+    cg.userData.noMerge = true;
+
+    const ixLocal = cv.w * 0.42;
+    const caveWarden = hellWarden((idx + 2) % 6,
+      cv.x + Math.cos(cv.ry) * ixLocal + Math.sin(cv.ry) * 0.78,
+      cv.y,
+      cv.z - Math.sin(cv.ry) * ixLocal + Math.cos(cv.ry) * 0.78,
+      cv.ry - 0.22
+    );
+    caveWarden.g.scale.setScalar(0.88);
+    caveWarden.g.userData.noMerge = true;
+    TICK.push((ms) => {
+      const trg = camTrigger(ms, 61000, 72400, 800);
+      caveWarden.armR.rotation.x = -0.25 * trg + Math.sin((ms / ANIM_PERIOD) * 16 * Math.PI * 2 + idx) * (0.12 + 0.35 * trg);
+    });
+
+    if (idx < CAVES.length - 1) {
+      const nxt = CAVES[idx + 1];
+      for (let s = 1; s <= 4; s++) {
+        const u = s / 5;
+        const sx = cv.x + (nxt.x - cv.x) * u, sy = cv.y + (nxt.y - cv.y) * u, sz = cv.z + (nxt.z - cv.z) * u;
+        cyl(0.75, 0.9, 1.2, s % 2 ? rockM : rockL, sx, sy - 0.55, sz, 6);
+        if (s === 2) cyl(0.06, 0.08, 0.85, ironM, sx - 0.55, sy + 0.35, sz + 0.35, 6);
+      }
+    }
+  });
+}
+
+// TIER 4 (Organic Scatter): 7 Asymmetric Hillside Vernacular Dwellings (Typology 6: 山地民居)
+hillsideDwelling(-13.8,  0.4,  0.62, { w: 3.4, d: 3.0, h: 2.5, shed: true, plank: true, annex: true });
+hillsideDwelling( 12.6,  1.6, -0.48, { w: 3.6, d: 3.1, h: 2.7, shed: false, plank: false });
+hillsideDwelling(-16.8, -4.8,  0.24, { w: 3.8, d: 3.2, h: 2.8, shed: false, plank: true, annex: true });
+hillsideDwelling( 15.4, -5.2, -0.82, { w: 3.3, d: 2.8, h: 2.5, shed: true, plank: false });
+hillsideDwelling( -8.8, -28.8, 0.92, { w: 3.6, d: 3.0, h: 2.7, shed: false, plank: true });
+hillsideDwelling( -6.2, -31.8, 0.65, { w: 3.8, d: 3.2, h: 2.9, shed: true, plank: false, annex: true });
+hillsideDwelling( -7.0, -35.5, 0.38, { w: 3.4, d: 2.9, h: 2.6, shed: false, plank: false });
+
+// 巨大满月高悬于山顶天子殿正后方
+{
+  const moonTex = canvasT(512, 512, (g, w, h) => {
+    const gr = g.createRadialGradient(w * 0.45, h * 0.45, w * 0.08, w * 0.5, h * 0.5, w * 0.5);
+    gr.addColorStop(0, "#FFF7DE"); gr.addColorStop(0.75, "#ECD9B0"); gr.addColorStop(1, "#D0BC92");
+    g.fillStyle = gr; g.fillRect(0, 0, w, h);
+    g.fillStyle = "rgba(155,142,120,0.22)";
+    for (const [cx, cy, r] of [[180, 210, 58], [320, 175, 42], [275, 330, 72], [170, 340, 32]]) {
+      g.beginPath(); g.arc(cx, cy, r, 0, 7); g.fill();
+    }
+  });
+  const moon = new THREE.Mesh(new THREE.CircleGeometry(6.4, 48), hdrMapBasic(moonTex, 1.05));
+  moon.position.set(0, 24.6, -120); moon.userData.noShadow = true; moon.userData.noMerge = true;
+  scene.add(moon); GLOW.push(moon);
+}
+
+// ---------- NON-LINEAR RANDOM 3D SCATTER FOR PERSPECTIVE ILLUSION (Exact Ray-Lock at W=56.4, FOV=4.6°) ----------
+const D_FLAT = (56.4 / 2) / Math.tan(THREE.MathUtils.degToRad(4.6) / 2);
+const Y_FLAT = 14.3;
+const Z_CAM_FLAT = D_FLAT - 12.0;
+
+var _wFaceTex, _bFaceTex;
+function whiteWuchang(o = {}) {
+  const robeM = mat(C.whiteRobe), skinM = mat("#D4DAE4"), trimM = mat("#2C3548"), hatM = mat("#D6DCE6");
+  const g = group(() => {
+    const lean = group(() => {
+      sculptLatheRobe(0.22, 0.19, 0.34, 1.48, robeM, { rShoulder: 0.26, sashM: trimM, sashDrop: 0.44, collarM: trimM, bootSpan: 0.12 });
+      /* sculpted pale oval head with crescent grin eyes, rosy blush & 3D S-curve tongue (NO flat sticker face!) */
+      sculptOvalHead(skinM, 1.66, { r: 0.165, crescentEyes: true, blush: true, mouthW: 0.44, mouthM: mat("#9E2828") });
+      tube([[0, 1.56, 0.17], [0.02, 1.36, 0.27], [-0.02, 1.16, 0.22], [0.03, 1.02, 0.26]], 0.030, mat("#B82628"), 10);
+
+      cyl(0.09, 0.15, 0.78, hatM, 0, 2.16, 0, 14);
+      cyl(0.22, 0.22, 0.04, trimM, 0, 1.79, 0, 16);
+      for (const sx of [-1, 1]) tube([[sx * 0.16, 2.04, -0.06], [sx * 0.24, 1.80, -0.14], [sx * 0.20, 1.56, -0.10]], 0.018, hatM, 6);
+      const hp = plaque("一见生财", 0.16, 0.52, 0.05, "#D6DCE6", "#161922", "#2C3548", { vert: true, cw: 90, ch: 260, fs: 48, glow: false });
+      hp.position.set(0, 2.15, 0.13); G.add(hp);
+
+      /* 右手广袖紧握哭丧棒配白纸穗，左手持招魂长杆灯笼 */
+      const [hXL, hYL, hZL] = sculptWideArm(-1, 1.44, robeM, skinM, { rSh: 0.22, upperL: 0.30, foreL: 0.30, pitch: 0.72, yaw: 0.14, rCuff: 0.105 });
+      const [hXR, hYR, hZR] = sculptWideArm(1, 1.42, robeM, skinM, { rSh: 0.22, upperL: 0.30, foreL: 0.28, pitch: 0.32, yaw: 0.18, rCuff: 0.105 });
+      cyl(0.022, 0.024, 1.72, mat("#BFA886"), hXL, 1.58, hZL, 6);
+      for (let s = 0; s < 5; s++) box(0.055, 0.42, 0.02, mat("#D4DAE4"), hXL + (s - 2) * 0.035, 2.28 - (s % 2) * 0.08, hZL + 0.04);
+      cyl(0.014, 0.014, 0.45, mat(C.timberMid), hXR, hYR - 0.18, hZR + 0.04, 6);
+      lantern(hXR, hYR - 0.46, hZR + 0.08, { r: 0.15, h: 0.26, color: o.lan || "#2EF2D6", cord: 0.14, mult: 1.20 });
+    }, 0, 0, 0);
+    lean.rotation.x = -0.10;
+  }, 0, 0, 0);
+  g.scale.setScalar(o.s || 1);
+  g.userData.noMerge = true;
+  return g;
+}
+
+function blackWuchang(o = {}) {
+  const robeM = mat(C.blackRobe), skinM = mat("#2B3242"), trimM = mat("#8E241E"), hatM = mat("#141720"), ironM = mat("#7A849A");
+  const g = group(() => {
+    sculptLatheRobe(0.32, 0.27, 0.46, 1.24, robeM, { rShoulder: 0.36, sashM: trimM, sashDrop: 0.34, collarM: trimM, bootSpan: 0.18 });
+    box(0.76, 0.16, 0.50, trimM, 0, 1.24, 0);
+    /* sculpted fierce dark face, furrowed brows, sclera/pupil eyes & jagged beard (NO flat sticker face!) */
+    sculptOvalHead(skinM, 1.44, { r: 0.19, sx: 1.02, sy: 0.98, browAng: -0.36, beard: true, hairM: mat("#0E1017"), mouthW: 0.48, mouthM: mat("#101219") });
+
+    box(0.28, 0.52, 0.24, hatM, 0, 1.82, 0);
+    box(0.42, 0.05, 0.38, trimM, 0, 1.56, 0);
+    const hp = plaque("天下太平", 0.2, 0.44, 0.05, "#141720", "#E5C05A", "#9C241E", { vert: true, cw: 96, ch: 220, fs: 46, glow: false });
+    hp.position.set(0, 1.82, 0.14); G.add(hp);
+
+    const [hXL, hYL, hZL] = sculptWideArm(-1, 1.22, robeM, skinM, { rSh: 0.32, upperL: 0.28, foreL: 0.26, pitch: 0.18, yaw: 0.15, rCuff: 0.105 });
+    const [hXR, hYR, hZR] = sculptWideArm(1, 1.22, robeM, skinM, { rSh: 0.32, upperL: 0.28, foreL: 0.26, pitch: 0.68, yaw: 0.20, rCuff: 0.105 });
+    /* 右手紧攥 12 环铁锁链直垂盘地，左手高举描金“拘魂”牌及提灯 */
+    for (let li = 0; li < 12; li++) {
+      const u = li / 11;
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.062, 0.020, 6, 10), ironM);
+      const px = li < 9 ? hXL - Math.sin(u * Math.PI) * 0.08 : hXL + (li - 9) * 0.11;
+      const py = li < 9 ? hYL - (li / 8) * Math.max(0.2, hYL - 0.05) : 0.04;
+      ring.position.set(px, py, hZL + (li >= 9 ? 0.14 : 0));
+      ring.rotation.y = li < 9 ? (li % 2) * (Math.PI / 2) : 0;
+      ring.rotation.x = li >= 9 ? Math.PI / 2 : 0;
+      G.add(ring);
+    }
+    const tk = plaque("拘魂", 0.22, 0.44, 0.06, "#26181A", "#FFD66E", "#C89538", { vert: true, cw: 110, ch: 220, fs: 62, glow: true, mult: 0.84 });
+    tk.position.set(hXR, hYR + 0.18, hZR); G.add(tk);
+    lantern(hXR - 0.10, hYR - 0.36, hZR + 0.04, { r: 0.15, h: 0.26, color: o.lan || C.lanternRed, cord: 0.14, mult: 1.20 });
+  }, 0, 0, 0);
+  g.scale.setScalar(o.s || 1);
+  g.userData.noMerge = true;
+  return g;
+}
+
+function wuchangFigure(isWhite, o = {}) { return isWhite ? whiteWuchang(o) : blackWuchang(o); }
+
+function paperSedan() {
+  const red = mat("#A82B23"), gold = mat(C.gold), dark = mat(C.timberDark);
+  const bearerSkin = mat("#D2BCC0"), jacketM = mat("#2B385C"), hatM = mat("#1A1E2B");
+  let _curtain;
+  const g = group(() => {
+    const cabin = group(() => {
+      for (const sx of [-0.56, 0.56]) box(0.06, 0.06, 2.85, dark, sx, 0.66, 0);
+      rb(0.95, 1.18, 1.05, 0.04, red, 0, 1.15, 0);
+      box(0.56, 0.62, 0.06, mat("#16080B"), 0, 1.18, 0.51);
+      const brideGlow = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.50, 0.03), hdrBasic("#E87424", 0.72));
+      put(brideGlow, 0, 1.18, 0.49); brideGlow.userData.noShadow = true; GLOW.push(brideGlow);
+      sculptOvalHead(mat("#D8C6CA"), 1.14, { r: 0.11, glowEyeC: "#2EF2D6", mouthM: mat("#9E2228") });
+      cyl(0.09, 0.11, 0.08, gold, 0, 1.28, 0.45, 8);
+      for (const bx of [-0.06, 0, 0.06]) put(new THREE.Mesh(new THREE.SphereGeometry(0.025, 5, 4), mat("#C83228")), bx, 1.33, 0.46);
+      _curtain = group(() => {
+        box(0.58, 0.62, 0.04, mat("#9C201E"), 0, -0.31, 0);
+        box(0.58, 0.08, 0.05, gold, 0, -0.58, 0.01);
+      }, 0, 1.50, 0.56);
+
+      lathe([[0.02, 0.88], [0.22, 0.88], [0.16, 1.24], [0.10, 1.38], [0.02, 1.38]], mat("#6A1614"), 0, 0, 0.18, 10);
+      for (const sx of [-0.52, 0.52]) for (const sz of [-0.54, 0.54]) cyl(0.02, 0.05, 0.28, gold, sx, 1.56, sz, 6);
+      chineseRoof(1.32, 1.42, 0.55, { x: 0, y: 1.72, z: 0, tile: "#8A241E", ridge: gold, finial: true });
+    }, 0, 0, 0);
+    g_cabinRef = cabin;
+    for (const [bx, bz] of [[-0.58, -1.06], [0.58, -1.06], [-0.58, 1.06], [0.58, 1.06]]) {
+      group(() => {
+        sculptLatheRobe(0.17, 0.15, 0.24, 0.90, jacketM, { rShoulder: 0.20, sashM: red, collarM: mat("#DCE0EA"), bootSpan: 0.09, y0: 0.06 });
+        sculptOvalHead(bearerSkin, 1.10, { r: 0.128, crescentEyes: true, blush: true, mouthW: 0.28, mouthM: mat("#A63234") });
+        cyl(0.14, 0.18, 0.07, hatM, 0, 1.22, 0, 10);
+        put(new THREE.Mesh(new THREE.SphereGeometry(0.04, 6, 5), red), 0, 1.28, 0);
+        sculptWideArm(-1, 0.88, jacketM, bearerSkin, { rSh: 0.17, upperL: 0.18, foreL: 0.18, pitch: -0.52, yaw: 0.08, rUp: 0.058, rCuff: 0.068, handR: 0.036 });
+        sculptWideArm(1, 0.88, jacketM, bearerSkin, { rSh: 0.17, upperL: 0.18, foreL: 0.18, pitch: -0.52, yaw: 0.08, rUp: 0.058, rCuff: 0.068, handR: 0.036 });
+      }, bx, 0, bz, 0);
+    }
+  }, 0, 0, 0);
+  g.userData.bounceObj = g_cabinRef;
+  g.userData.curtain = _curtain;
+  g.userData.noMerge = true;
+  return g;
+}
+var g_cabinRef = null;
+
+// 12 Parade & Roaming Figures (= 15 sculpted bodies incl. 4 sedan bearers) — scrambled non-linear 3D depths across foot, stairs & Flight 3!
+const PARADE_SCATTER = [
+  { mesh: wuchangFigure(true,  { lan: "#2EF2D6" }),                    x0: -5.00, y0: FOOT_Y, y1: FOOT_Y, z0:  6.8,  z1:  6.2 },
+  { mesh: wuchangFigure(false, { lan: C.lanternRed }),                 x0: -3.50, y0: FOOT_Y, y1: 3.10,   z0:  6.8,  z1: -6.8 },
+  { mesh: folkCrowdFigure("musician",  { inst: "suona", s: 0.95 }),    x0: -2.00, y0: FOOT_Y, y1: FOOT_Y, z0:  6.8,  z1:  8.5 },
+  { mesh: paperSedan(),                                                x0: -0.50, y0: FOOT_Y, y1: FOOT_Y, z0:  6.8,  z1:  4.6 },
+  { mesh: folkCrowdFigure("paperDoll", { lan: C.lanternRed }),         x0:  1.25, y0: FOOT_Y, y1: 5.15,   z0:  6.8,  z1:-10.4 },
+  { mesh: folkCrowdFigure("musician",  { inst: "gong",  s: 0.95 }),    x0:  2.55, y0: FOOT_Y, y1: FOOT_Y, z0:  6.8,  z1:  7.6 },
+  { mesh: wuchangFigure(false, { lan: "#2EF2D6" }),                    x0:  3.85, y0: FOOT_Y, y1: 8.75,   z0:  6.8,  z1:-17.5 },
+  { mesh: wuchangFigure(true,  { lan: "#FF9838" }),                    x0:  5.15, y0: FOOT_Y, y1: FOOT_Y, z0:  6.8,  z1:  5.4 },
+  { mesh: folkCrowdFigure("lady",      { umb: "#922822", s: 0.95 }),   x0: -4.20, y0: 6.60,   y1: 6.60,   z0:-13.5,  z1:-13.2 },
+  { mesh: folkCrowdFigure("paperDoll", { lan: "#FF8A34" }),            x0: -2.50, y0: 6.60,   y1: 9.75,   z0:-13.5,  z1:-19.0 },
+  { mesh: folkCrowdFigure("scholar",   { lan: "#FFAD48", beard: true }),x0: -0.25, y0: 6.60,   y1: 11.45,  z0:-13.5,  z1:-24.5 },
+  { mesh: folkCrowdFigure("lady",      { umb: "#3A4E6A", s: 0.94 }),   x0:  0.85, y0: 6.60,   y1: 13.75,  z0:-13.5,  z1:-29.2 }
+];
+PARADE_SCATTER.forEach((p) => {
+  p.k1 = (Z_CAM_FLAT - p.z1) / (Z_CAM_FLAT - p.z0);
+  p.x1 = p.x0 * p.k1;
+  p.y1 = Math.max(p.y1, terrainH(p.x1, p.z1) + 0.08);
+  p.mesh.userData.noMerge = true;
+  p.mesh.position.set(p.x0, p.y0, p.z0);
+  scene.add(p.mesh);
+});
+
+// 18 Scattered Mountain Lanterns + 6 Cyan Ghost-Fire Wisps (exact ray-locked 3D random scatter across whole mountain!)
+const SCATTER_LANTERN_SPECS = [
+  [-9.8,  8.6,  2.5,  14.2], [-4.2,  9.4,  2.5, -18.5], [ 4.5,  8.8,  2.5, -24.0], [10.8,  9.2,  2.5,  10.5],
+  [-12.4, 12.8, 0.5,  -8.4], [-6.8, 12.2,  0.5,  18.2], [-2.4, 13.8,  0.5, -28.5], [ 3.4, 13.0,  0.5,  11.8],
+  [ 8.4, 12.6,  0.5, -14.2], [13.2, 13.4,  0.5,  -2.5], [-10.2,16.4, -4.0, -32.0], [-4.6, 15.8, -4.0,   6.4],
+  [ 2.2, 17.2, -4.0, -21.5], [ 6.8, 16.0, -4.0,  13.5], [12.4, 17.4, -4.0, -29.0], [-7.2, 20.2, -8.0, -16.5],
+  [ 1.8, 21.4, -8.0,  -4.8], [ 7.6, 20.4, -8.0, -34.0]
+];
+const LANTERNS_SCATTER = SCATTER_LANTERN_SPECS.map(([x0, y0, z0, z1], i) => {
+  const k1 = (Z_CAM_FLAT - z1) / (Z_CAM_FLAT - z0);
+  const x1 = x0 * k1;
+  let y1 = Y_FLAT + (y0 - Y_FLAT) * k1;
+  const minClear = terrainH(x1, z1) + 2.2;
+  if (y1 < minClear) {
+    /* adjust z1 gently upward along ray only if terrain clearance needed, preserving exact Flat projection */
+    y1 = Math.max(y1, minClear);
+  }
+  const lm = lantern(x0, y0, z0, { r: 0.25 + (i % 3) * 0.04, h: 0.42 + (i % 3) * 0.06, color: i % 4 === 3 ? "#FF8A34" : C.lanternRed, cord: 0.4, mult: 1.28 });
+  lm.userData.noMerge = true;
+  return { mesh: lm, x0, y0, z0, x1, y1, z1, k1, ph: i * 0.37 };
+});
+
+const WISPS_SCATTER = [
+  [-5.8,  5.8,  1.2, -11.5], [ 5.8,  7.4,  1.2,  14.0], [13.8, 16.5, -6.0, -22.8],
+  [-9.5, 11.2, -5.0,  10.8], [ 7.8, 12.8, -5.0, -27.4], [ 8.8, 24.4,-14.0, -36.5]
+].map(([x0, y0, z0, z1], idx) => {
+  const k1 = (Z_CAM_FLAT - z1) / (Z_CAM_FLAT - z0);
+  const x1 = x0 * k1, y1 = Math.max(Y_FLAT + (y0 - Y_FLAT) * k1, terrainH(x1, z1) + 1.8);
+  const w = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), hdrBasic(C.ghostCyan, 1.32));
+  w.position.set(x0, y0, z0); w.userData.noShadow = true; w.userData.noMerge = true;
+  scene.add(w); GLOW.push(w);
+  return { mesh: w, x0, y0, z0, x1, y1, z1, k1, ph: idx * 0.19 };
+});
+
+// ---------- Atmosphere: Mist Ribbons, swirling Paper Money, Incense Smoke, Crows (ALL NOINK except crows) ----------
+{
+  const mistTex = canvasT(256, 128, (g, w, h) => {
+    const gr = g.createRadialGradient(w / 2, h / 2, w * 0.05, w / 2, h / 2, w * 0.5);
+    gr.addColorStop(0, "rgba(110,148,208,0.55)"); gr.addColorStop(0.55, "rgba(88,122,182,0.22)"); gr.addColorStop(1, "rgba(60,92,150,0)");
+    g.fillStyle = gr; g.fillRect(0, 0, w, h);
+  });
+  for (const [mx, my, mz, mw, md, op] of [
+    [-19.5, 1.6, 11.2, 22, 10, 0.14], [19.5, 1.6, 11.2, 22, 10, 0.14],
+    [-17.2, 12.2, -17.5, 18, 9, 0.11], [17.0, 12.2, -16.8, 18, 9, 0.11],
+    [-1.5, 12.4, -15.5, 22, 8, 0.06]
+  ]) {
+    const mp = new THREE.Mesh(new THREE.PlaneGeometry(mw, md), new THREE.MeshBasicMaterial({ map: mistTex, transparent: true, opacity: op, depthWrite: false, side: THREE.DoubleSide }));
+    mp.rotation.x = -Math.PI / 2; mp.position.set(mx, my, mz);
+    mp.userData.noShadow = true; mp.userData.noMerge = true; scene.add(mp); NOINK.push(mp);
+  }
+
+  /* 85 fluttering ceremonial yellow paper offerings (飞舞纸钱) */
+  const NP = 85;
+  const pGeo = new THREE.BoxGeometry(0.17, 0.014, 0.17);
+  const pMat = new THREE.MeshBasicMaterial({ color: "#E2C778", transparent: true, opacity: 0.78 });
+  const papers = new THREE.InstancedMesh(pGeo, pMat, NP);
+  const pSeeds = [];
+  const centers = [[0, 3.2, 7.5, 9.0], [2.0, 11.4, -20.0, 5.5], [11.8, 15.2, -23.5, 4.2]];
+  for (let i = 0; i < NP; i++) {
+    const c = centers[i % centers.length];
+    pSeeds.push([c[0] + (rnd() - 0.5) * c[3] * 2, c[1], c[2] + (rnd() - 0.5) * 6, rnd(), 2.2 + rnd() * 2.5, (rnd() - 0.5) * 2.2]);
+  }
+  papers.castShadow = papers.receiveShadow = false; papers.frustumCulled = false;
+  scene.add(papers); NOINK.push(papers);
+  const pMat4 = new THREE.Matrix4(), pQ = new THREE.Quaternion(), pE = new THREE.Euler(), pPos = new THREE.Vector3(), pSc = new THREE.Vector3(1, 1, 1);
+  TICK.push((ms) => {
+    const f = (ms / ANIM_PERIOD) * 4;
+    pSeeds.forEach(([bx, by, bz, ph, span, r1], i) => {
+      const u = (f + ph) % 1;
+      const ang = u * Math.PI * 2 + r1;
+      pPos.set(bx + Math.sin(ang) * 0.75, by + u * span, bz + Math.cos(ang) * 0.65);
+      pE.set(ang * 1.4, ang * 2.0, Math.sin(ang) * 0.8);
+      pQ.setFromEuler(pE);
+      pMat4.compose(pPos, pQ, pSc);
+      papers.setMatrixAt(i, pMat4);
+    });
+    papers.instanceMatrix.needsUpdate = true;
+  });
+
+  /* 香炉青烟 (Censer smoke wisps at Tianzi, Bao'en, Heng-Ha, Wangxiangtai) */
+  for (const [cx, cy, cz] of [
+    [-4.8, 19.3, -40.2], [4.0, 19.3, -40.2], [10.6, 7.2, -5.6], [-11.4, 7.6, -7.8], [11.8, 15.2, -23.5]
+  ]) {
+    for (let k = 0; k < 5; k++) {
+      const sm = new THREE.Mesh(new THREE.SphereGeometry(0.13 + k * 0.03, 8, 6), new THREE.MeshBasicMaterial({ color: "#8FAAC8", transparent: true, opacity: 0.16 - k * 0.02, depthWrite: false }));
+      sm.position.set(cx, cy + k * 0.3, cz); sm.userData.noShadow = true; sm.userData.noMerge = true;
+      scene.add(sm); NOINK.push(sm);
+      const ph = k / 5;
+      TICK.push((ms) => {
+        const u = ((ms / ANIM_PERIOD) * 4 + ph) % 1;
+        sm.position.set(cx + Math.sin(u * Math.PI * 2 + k) * 0.18, cy + u * 2.1, cz);
+        sm.scale.setScalar(0.65 + u * 1.1);
+      });
+    }
+  }
+
+  /* 7 只盘旋寒鸦 (Circling night crows above summit & Ghost Gate) */
+  const crowBodyM = mat("#0E1320"), crowBeakM = mat("#4A4F5E");
+  for (let i = 0; i < 7; i++) {
+    const cx0 = i < 4 ? 0 : 2.0, cy0 = i < 4 ? 26.5 + (i % 2) * 2.0 : 18.2 + (i % 3) * 1.2, cz0 = i < 4 ? -39.0 : -20.5;
+    const rad = i < 4 ? 9.5 + i * 2.0 : 6.8 + (i % 3) * 1.4, ph = i / 7;
+    const wL = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.03, 0.18), crowBodyM);
+    const wR = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.03, 0.18), crowBodyM);
+    const cg = group(() => {
+      const bd = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.45, 6), crowBodyM);
+      bd.rotation.x = Math.PI / 2; G.add(bd);
+      const bk = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.16, 5), crowBeakM);
+      bk.rotation.x = Math.PI / 2; bk.position.z = 0.28; G.add(bk);
+      wL.position.set(-0.24, 0.02, 0); G.add(wL);
+      wR.position.set(0.24, 0.02, 0); G.add(wR);
+    }, cx0, cy0, cz0);
+    cg.userData.noMerge = true;
+    TICK.push((ms) => {
+      const lap = ((ms / ANIM_PERIOD) * 2 + ph) * Math.PI * 2;
+      const flap = Math.sin(((ms / ANIM_PERIOD) * 24 + ph * 5) * Math.PI * 2) * 0.45;
+      cg.position.set(cx0 + Math.cos(lap) * rad, cy0 + Math.sin(lap * 2) * 0.45, cz0 + Math.sin(lap) * rad * 0.65);
+      cg.rotation.y = -lap;
+      wL.rotation.z = flap; wR.rotation.z = -flap;
+    });
+  }
+}
+
+// ---------- Clear-Moon Night Lighting (brightened mid-ground clarity & separation) ----------
+const amb = new THREE.AmbientLight("#4E68B2", 0.78);
+scene.add(amb);
+
+const sun = new THREE.DirectionalLight("#B4CCFF", 0.88);
+sun.position.set(38, 34, 24);
+sun.target.position.set(0, 9, -20);
+scene.add(sun, sun.target);
+sun.castShadow = true;
+sun.shadow.mapSize.set(8192, 8192);
+Object.assign(sun.shadow.camera, { left: -56, right: 56, top: 56, bottom: -56, near: 1, far: 180 });
+sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.04;
+
+for (const [x, y, z, col, inten, dist] of [
+  [0.2, FOOT_Y + 4.4, 2.5, "#FF5838", 11, 20],
+  [-4.2, FOOT_Y + 4.0, 2.5, "#FF7838", 9, 16],
+  [4.2, FOOT_Y + 4.0, 2.5, "#FF7838", 9, 16],
+  [-8.5, FOOT_Y + 2.4, 7.5, "#FFB248", 11, 16],
+  [-11.2, 9.6, -10.5, "#FF8A38", 12, 18],
+  [-11.5, 12.5, -16.5, "#FF9638", 10, 18],
+  [-18.5, 19.5, -24.0, "#38E8D0", 11, 20],
+  [2.0, 13.0, -18.0, "#FF6B38", 14, 22],
+  [2.0, 13.8, -20.8, "#FF5E34", 13, 20],
+  [11.8, 16.5, -23.5, "#36F2D6", 12, 18],
+  [20.0, 15.0, -25.0, "#FF5228", 14, 24],
+  [-0.4, 21.8, -41.0, "#FFAD4A", 12, 24],
+  [0, 1.6, 13.0, "#6890E0", 9, 18]
+]) {
+  const L = new THREE.PointLight(col, inten, dist, 1.5);
+  L.position.set(x, y, z); scene.add(L);
+}
+
+// ---------- 24-Second Full-Mount Tour Camera Choreography + High-Overlook Soul-Thread Reveal ----------
+const ILLUSION_GUIDES = (() => {
+  const ringM = new THREE.MeshBasicMaterial({ color: "#FFD87A", transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+  const edges = [];
+  for (let i = 0; i < PARADE_SCATTER.length; i++) {
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.62, 24), ringM);
+    ring.rotation.x = -Math.PI / 2; ring.userData.noShadow = true; ring.userData.noMerge = true;
+    scene.add(ring); NOINK.push(ring);
+    const ringIn = new THREE.Mesh(new THREE.RingGeometry(0.26, 0.32, 24), ringM);
+    ringIn.rotation.x = -Math.PI / 2; ringIn.userData.noShadow = true; ringIn.userData.noMerge = true;
+    scene.add(ringIn); NOINK.push(ringIn);
+    edges.push({ pA: PARADE_SCATTER[i], ring, ringIn });
+  }
+  return { ringM, edges };
+})();
+
+const SHOTS = {
+  flat:           { x: 0,     y: 14.3,  zf: -12.0, W: 56.4, fov: 4.6,  H: 0.03,  el: 0,    yaw: 0,   lay: 0,   cs: 1.0 },
+  scrollWake:     { x: 0.0,   y: 8.2,   zf: 0.5,   W: 42.2, fov: 14.5, H: 0.02,  el: 4.5,  yaw: -2.5,lay: 0,   cs: 1.0 },
+  bridgeHero:     { x: -0.4,  y: 2.6,   zf: 12.2,  W: 28.5, fov: 46.0, H: 0.00,  el: 8.5,  yaw: -3,  lay: 0,   cs: 1.0 },
+  bridgeCloseA:   { x: -2.1,  y: 3.15,  zf: 8.8,   W: 17.6, fov: 44.0, H: -0.01, el: 8.5,  yaw: 5,   lay: 0,   cs: 1.0 },
+  bridgeCloseB:   { x: -1.5,  y: 3.08,  zf: 8.5,   W: 16.4, fov: 44.0, H: -0.01, el: 8.0,  yaw: 7,   lay: 0,   cs: 1.0 },
+  stairLeftArc:   { x: -6.8,  y: 6.4,   zf: -1.4,  W: 20.5, fov: 41.0, H: -0.02, el: 13.0, yaw: -11, lay: 0,   cs: 1.0 },
+  c1WA:           { x: -11.4, y: 9.3,   zf: -10.0, W: 14.8, fov: 38.0, H: -0.02, el: 16.0, yaw: -26, lay: 0,   cs: 1.0 },
+  c1WB:           { x: -11.6, y: 9.1,   zf: -10.3, W: 13.8, fov: 38.0, H: -0.02, el: 15.5, yaw: -28, lay: 0,   cs: 1.0 },
+  cliffLeftArc:   { x: -16.8, y: 12.8,  zf: -18.5, W: 21.5, fov: 39.0, H: -0.02, el: 9.0,  yaw: -5,  lay: 0,   cs: 1.0 },
+  ghostKing:      { x: -21.7, y: 15.8,  zf: -26.2, W: 18.6, fov: 40.0, H: -0.02, el: 2.5,  yaw: 16,  lay: 0,   cs: 1.0 },
+  ghostKingClose: { x: -21.6, y: 15.6,  zf: -26.2, W: 16.2, fov: 40.0, H: -0.02, el: 2.0,  yaw: 16,  lay: 1,   cs: 1.0 },
+  midTerraceArc:  { x: -9.2,  y: 14.2,  zf: -21.5, W: 23.5, fov: 41.0, H: -0.02, el: 8.0,  yaw: 5,   lay: 1,   cs: 1.0 },
+  ghostGateA:     { x: 2.0,   y: 12.7,  zf: -20.0, W: 15.2, fov: 42.0, H: -0.02, el: 4.5,  yaw: -4,  lay: 1,   cs: 1.0 },
+  ghostGateB:     { x: 2.0,   y: 12.5,  zf: -20.1, W: 14.0, fov: 42.0, H: -0.02, el: 4.0,  yaw: -6,  lay: 1,   cs: 1.0 },
+  craneRiseArc:   { x: 1.0,   y: 13.2,  zf: -20.8, W: 28.5, fov: 49.0, H: -0.05, el: 16.5, yaw: 7,   lay: 1,   cs: 1.0 },
+  hdiagA:         { x: 0.2,   y: 13.0,  zf: -21.0, W: 66.0, fov: 56.0, H: -0.08, el: 32.0, yaw: 22,  lay: 1,   cs: 1.0 },
+  hdiagB:         { x: 0.0,   y: 13.4,  zf: -22.0, W: 62.0, fov: 54.0, H: -0.07, el: 30.0, yaw: 15,  lay: 1,   cs: 1.0 },
+  summitApproach: { x: -0.2,  y: 18.8,  zf: -36.0, W: 22.5, fov: 39.0, H: -0.03, el: 12.0, yaw: 5,   lay: 1,   cs: 1.0 },
+  tianziCourtA:   { x: -0.4,  y: 20.15, zf: -42.5, W: 11.0, fov: 32.0, H: -0.02, el: 2.5,  yaw: 0,   lay: 1,   cs: 1.0 },
+  tianziCourtB:   { x: -0.4,  y: 20.08, zf: -42.5, W: 10.2, fov: 32.0, H: -0.02, el: 2.0,  yaw: 0,   lay: 1,   cs: 1.0 },
+  tianziFaceA:    { x: -0.4,  y: 20.12, zf: -42.6, W: 6.4,  fov: 28.0, H: -0.01, el: 1.2,  yaw: 0,   lay: 1,   cs: 1.0 },
+  tianziFaceB:    { x: -0.4,  y: 20.10, zf: -42.6, W: 6.2,  fov: 28.0, H: -0.01, el: 1.0,  yaw: 0,   lay: 1,   cs: 1.0 },
+  eastRidgeArc:   { x: 5.4,   y: 18.2,  zf: -34.2, W: 14.5, fov: 35.0, H: -0.03, el: 7.5,  yaw: 4.5, lay: 1,   cs: 1.0 },
+  c2WA:           { x: 13.3,  y: 14.6,  zf: -23.8, W: 21.8, fov: 40.0, H: -0.04, el: 12.0, yaw: 11,  lay: 1,   cs: 1.0 },
+  c2WB:           { x: 13.7,  y: 14.4,  zf: -23.8, W: 19.8, fov: 40.0, H: -0.04, el: 11.5, yaw: 9,   lay: 1,   cs: 1.0 },
+  hellTopA:       { x: 21.6,  y: 19.8,  zf: -33.4, W: 14.6, fov: 40.0, H: -0.02, el: 8.0,  yaw: 14,  lay: 1,   cs: 1.0 },
+  hellTopB:       { x: 21.6,  y: 18.8,  zf: -31.9, W: 14.2, fov: 40.0, H: -0.02, el: 8.0,  yaw: 14,  lay: 1,   cs: 1.0 },
+  hellUpperMid:   { x: 21.6,  y: 15.2,  zf: -26.8, W: 14.2, fov: 40.0, H: -0.02, el: 8.0,  yaw: 14,  lay: 1,   cs: 1.0 },
+  hellLowerMid:   { x: 21.6,  y: 11.4,  zf: -21.3, W: 14.2, fov: 40.0, H: -0.02, el: 8.0,  yaw: 14,  lay: 1,   cs: 1.0 },
+  hellBot:        { x: 21.6,  y: 7.8,   zf: -15.8, W: 14.2, fov: 40.0, H: -0.02, el: 8.0,  yaw: 14,  lay: 1,   cs: 1.0 },
+  footReturnArc:  { x: 11.2,  y: 5.8,   zf: -7.5,  W: 19.5, fov: 50.0, H: -0.14, el: 4.5,  yaw: 7,   lay: 1,   cs: 1.0 },
+  lowA:           { x: 0.0,   y: 3.28,  zf: -0.8,  W: 14.6, fov: 66.0, H: -0.30, el: 0.0,  yaw: 0,   lay: 1,   cs: 1.0 },
+  lowB:           { x: 0.0,   y: 3.22,  zf: -0.8,  W: 13.8, fov: 64.0, H: -0.29, el: 0.0,  yaw: 0,   lay: 1,   cs: 1.0 },
+  scrollReturnArc:{ x: 0.0,   y: 8.8,   zf: -6.4,  W: 28.5, fov: 17.5, H: -0.12, el: 1.5,  yaw: 0,   lay: 0.5, cs: 1.0 }
+};
+
+const KEYS = [
+  [0,     "flat"],           [1400,  "flat"],
+  [3400,  "scrollWake"],     [5300,  "bridgeHero"],
+  [7200,  "bridgeCloseA"],   [11400, "bridgeCloseB"],
+  [13500, "stairLeftArc"],   [15600, "c1WA"],           [18800, "c1WB"],
+  [20400, "cliffLeftArc"],   [22000, "ghostKing"],      [26000, "ghostKingClose"],
+  [27800, "midTerraceArc"],  [29600, "ghostGateA"],     [33200, "ghostGateB"],
+  [35400, "craneRiseArc"],   [37600, "hdiagA"],         [40800, "hdiagB"],
+  [42500, "summitApproach"], [44200, "tianziCourtA"],   [47400, "tianziCourtB"],
+  [49000, "tianziFaceA"],    [51800, "tianziFaceB"],
+  [54200, "eastRidgeArc"],   [56600, "c2WA"],           [59600, "c2WB"],
+  [62200, "hellTopA"],       [63800, "hellTopB"],       [66400, "hellUpperMid"],
+  [69000, "hellLowerMid"],   [71200, "hellBot"],
+  [73100, "footReturnArc"],  [75000, "lowA"],           [76600, "lowB"],
+  [78100, "scrollReturnArc"],[79500, "flat"],           [80000, "flat"]
+];
+
+const NAMES = KEYS.map((k) => k[1]), TIMES = KEYS.map((k) => k[0]);
+const PARAMS = (sh) => [sh.x, sh.y, sh.zf, Math.log(sh.W), Math.log(sh.fov), sh.H, sh.lay, sh.cs, sh.yaw || 0, sh.el || 0];
+const VALS = NAMES.map((n) => PARAMS(SHOTS[n]));
+
+const SLOPES = VALS[0].map((_, j) => {
+  const n = TIMES.length, d = [], m = new Array(n).fill(0);
+  for (let i = 0; i < n - 1; i++) d.push((VALS[i + 1][j] - VALS[i][j]) / (TIMES[i + 1] - TIMES[i]));
+  for (let i = 1; i < n - 1; i++) {
+    if (d[i - 1] * d[i] <= 0) { m[i] = 0; continue; }
+    const h0 = TIMES[i] - TIMES[i - 1], h1 = TIMES[i + 1] - TIMES[i];
+    const w1 = 2 * h1 + h0, w2 = h1 + 2 * h0;
+    m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
+  }
+  m[0] = 0; m[n - 1] = 0;
+  return m;
+});
+
+const cam = new THREE.PerspectiveCamera(30, ASPECT, 0.1, 1800);
+function shotAt(ms) {
+  let k = 0; while (k < TIMES.length - 2 && ms >= TIMES[k + 1]) k++;
+  const h = TIMES[k + 1] - TIMES[k], u = Math.min(1, Math.max(0, (ms - TIMES[k]) / h));
+  const u2 = u * u, u3 = u2 * u, u4 = u3 * u, u5 = u4 * u;
+  const q00 = 1 - 10 * u3 + 15 * u4 - 6 * u5;
+  const q10 = u - 6 * u3 + 8 * u4 - 3 * u5;
+  const q01 = 10 * u3 - 15 * u4 + 6 * u5;
+  const q11 = -4 * u3 + 7 * u4 - 3 * u5;
+  const v = VALS[k].map((a_, j) => q00 * a_ + q10 * h * SLOPES[j][k] + q01 * VALS[k + 1][j] + q11 * h * SLOPES[j][k + 1]);
+  return { x: v[0], y: v[1], zf: v[2], W: Math.exp(v[3]), fov: Math.exp(v[4]), H: v[5], lay: Math.min(1, Math.max(0, v[6])), cs: v[7], yaw: v[8], el: v[9] };
+}
+
+const JIT = [0, 0];
+window.setJitter = (jx, jy) => { JIT[0] = jx * 2 / PW; JIT[1] = jy * 2 / PH; };
+
+function place(s, ms = 0) {
+  const hf = THREE.MathUtils.degToRad(s.fov), D = (s.W / 2) / Math.tan(hf / 2);
+  const yw = THREE.MathUtils.degToRad(s.yaw), camX = s.x + Math.sin(yw) * D, camZ = s.zf + Math.cos(yw) * D;
+  cam.fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(hf / 2) / ASPECT));
+  const vt = Math.tan(hf / 2) / ASPECT, te = Math.tan(THREE.MathUtils.degToRad(s.el)), camY = s.y + D * te, Hs = s.H + te / vt;
+  cam.position.set(camX, camY, camZ); cam.lookAt(camX - Math.sin(yw), camY, camZ - Math.cos(yw));
+  cam.near = Math.max(0.15, Math.min(20, (D - 60) * 0.25)); cam.far = Math.hypot(camX, camZ - (-140), camY) + 90;
+  cam.updateProjectionMatrix();
+  cam.projectionMatrix.elements[9] = -Hs + JIT[1]; cam.projectionMatrix.elements[8] += JIT[0];
+  cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
+
+  /* Non-linear ray-locked scatter + camera-triggered bridal sedan curtain & ceremonial musicians */
+  const flatBlend = 1 - smoothstep(5.0, 14.0, s.fov);
+  const tNorm = ms / ANIM_PERIOD;
+  const brideAct = Math.max(camTrigger(ms, 6200, 13000, 800), camTrigger(ms, 73800, 77600, 700)) * (1 - flatBlend);
+  PARADE_SCATTER.forEach((p, i) => {
+    const x = p.x0 + (p.x1 - p.x0) * s.lay;
+    const z = p.z0 + (p.z1 - p.z0) * s.lay;
+    const k = 1 + (p.k1 - 1) * s.lay;
+    const yWalk = p.y0 + ((p.y1 ?? p.y0) - p.y0) * s.lay;
+    const yRay = Y_FLAT + (p.y0 - Y_FLAT) * k;
+    const y = yWalk + (yRay - yWalk) * flatBlend;
+    const sc = 1 + (k - 1) * flatBlend;
+    p.mesh.position.set(x, y, z);
+    p.mesh.scale.setScalar(s.cs * sc);
+    if (p.mesh.userData.bounceObj) {
+      p.mesh.userData.bounceObj.position.y = Math.abs(Math.sin(tNorm * Math.PI * 32)) * (0.06 + 0.14 * brideAct) * (1 - flatBlend);
+      if (p.mesh.userData.curtain) {
+        const peek = Math.max(0, Math.sin(tNorm * Math.PI * 16));
+        p.mesh.userData.curtain.rotation.x = -brideAct * (0.45 + 0.55 * peek);
+      }
+    } else if (i === 2) {
+      const cyc = Math.sin(tNorm * Math.PI * 24);
+      if (p.mesh.userData.hornTilt) p.mesh.userData.hornTilt.rotation.x = -brideAct * (0.28 + Math.max(0, cyc) * 0.25);
+      if (p.mesh.userData.headTurn) p.mesh.userData.headTurn.rotation.x = -brideAct * 0.24;
+      p.mesh.rotation.z = cyc * 0.055 * (1 - flatBlend);
+    } else if (i === 5) {
+      const hit = Math.max(0, Math.sin(tNorm * Math.PI * 32));
+      if (p.mesh.userData.malletArm) p.mesh.userData.malletArm.rotation.z = brideAct * hit * 0.45;
+      p.mesh.rotation.z = Math.sin(tNorm * Math.PI * 24 + i) * 0.055 * (1 - flatBlend);
+    }
+  });
+  const sway = Math.sin(tNorm * Math.PI * 16) * 0.055;
+  LANTERNS_SCATTER.forEach((l) => {
+    const x = l.x0 + (l.x1 - l.x0) * s.lay;
+    const y = l.y0 + (l.y1 - l.y0) * s.lay;
+    const z = l.z0 + (l.z1 - l.z0) * s.lay;
+    const sc = 1 + (l.k1 - 1) * s.lay;
+    l.mesh.position.set(x, y + Math.sin((tNorm * 4 + l.ph) * Math.PI * 2) * 0.08 * (1 - flatBlend), z);
+    l.mesh.scale.setScalar(sc);
+    l.mesh.rotation.z = sway * Math.cos(l.ph * 5);
+  });
+
+  WISPS_SCATTER.forEach((w) => {
+    const a = (tNorm * 4 + w.ph) * Math.PI * 2;
+    const bx = w.x0 + (w.x1 - w.x0) * s.lay;
+    const by = w.y0 + (w.y1 - w.y0) * s.lay;
+    const bz = w.z0 + (w.z1 - w.z0) * s.lay;
+    const sc = 1 + (w.k1 - 1) * s.lay;
+    w.mesh.position.set(bx + Math.sin(a) * 0.25 * (1 - flatBlend), by + Math.sin(a * 2) * 0.22 * (1 - flatBlend), bz + Math.cos(a) * 0.2);
+    w.mesh.scale.setScalar(sc);
+  });
+
+  /* High-Overlook Subtle Golden Ground Aura Rings (NO laser sticks!) */
+  const revealAlpha = smoothstep(22, 32, s.el) * smoothstep(25, 45, s.fov) * smoothstep(0.8, 0.98, s.lay);
+  const pulse = 0.80 + 0.20 * Math.sin(tNorm * Math.PI * 16);
+  ILLUSION_GUIDES.ringM.opacity = revealAlpha * 0.42 * pulse;
+  const showG = revealAlpha > 0.005;
+  ILLUSION_GUIDES.edges.forEach((ed) => {
+    ed.ring.visible = ed.ringIn.visible = showG;
+    if (!showG) return;
+    const pa = ed.pA.mesh.position;
+    ed.ring.position.set(pa.x, pa.y + 0.08, pa.z);
+    ed.ringIn.position.set(pa.x, pa.y + 0.09, pa.z);
+    ed.ring.scale.setScalar(1.0 + 0.14 * pulse);
+    ed.ringIn.scale.setScalar(1.0 + 0.08 * pulse);
+  });
+}
+
+// ---------- multi-pass ink + two-tone woodblock + multi-elevation SSR + Night Variant post shader ----------
+const colorRT = new THREE.WebGLRenderTarget(PW, PH, { samples: 4, type: THREE.HalfFloatType });
+const nrmRT = new THREE.WebGLRenderTarget(PW, PH, { type: THREE.HalfFloatType });
+nrmRT.depthTexture = new THREE.DepthTexture(PW, PH, THREE.FloatType);
+const shdRT = new THREE.WebGLRenderTarget(PW, PH);
+const albRT = new THREE.WebGLRenderTarget(PW, PH);
+const normalMat = new THREE.MeshNormalMaterial({ side: THREE.DoubleSide });
+const shadowMat = new THREE.MeshLambertMaterial({ color: "#ffffff" });
+
+const post = new THREE.ShaderMaterial({
+  uniforms: {
+    tC: { value: colorRT.texture }, tN: { value: nrmRT.texture }, tD: { value: nrmRT.depthTexture },
+    tS: { value: shdRT.texture }, tA: { value: albRT.texture },
+    invVP: { value: new THREE.Matrix4() }, VP: { value: new THREE.Matrix4() },
+    camRot: { value: new THREE.Matrix3() }, sunDir: { value: new THREE.Vector3() },
+    camPos: { value: new THREE.Vector3() }, res: { value: new THREE.Vector2(PW, PH) },
+    tl: { value: 0 }, near: { value: 0.15 }, far: { value: 800 }, dbg: { value: 0 },
+    ink: { value: new THREE.Color(C.ink) }
+  },
+  vertexShader: "varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }",
+  fragmentShader: `
+    uniform sampler2D tC, tN, tD, tS, tA;
+    uniform mat4 invVP, VP; uniform mat3 camRot;
+    uniform vec3 sunDir, camPos, ink; uniform vec2 res;
+    uniform float tl, near, far, dbg;
+    varying vec2 vUv;
+
+    float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float noise(vec2 p){
+      vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
+      return mix(mix(hash(i), hash(i + vec2(1., 0.)), f.x), mix(hash(i + vec2(0., 1.)), hash(i + vec2(1., 1.)), f.x), f.y);
+    }
+    float fbm(vec2 p){ float a = .5, v = 0.; for(int i = 0; i < 5; i++){ v += a * noise(p); p = p * 2.03 + 17.1; a *= .5; } return v; }
+    float lin(float d){ return near * far / (far - d * (far - near)); }
+    vec3 toSRGB(vec3 c){ return mix(c * 12.92, 1.055 * pow(c, vec3(1. / 2.4)) - .055, step(.0031308, c)); }
+
+    float ecol;
+    float edgeAt(vec2 uv, float r, float cdens){
+      vec2 px = r / res;
+      vec3 ac = texture2D(tA, uv).rgb;
+      float dc = texture2D(tD, uv).r;
+      bool skyC = dc > .99999;
+      float zc = lin(dc);
+      vec3 nc = texture2D(tN, uv).xyz * 2. - 1.;
+      float e = 0.; ecol = 0.;
+      for(int k = 0; k < 4; k++){
+        float a = float(k) * .785398;
+        vec2 o = vec2(cos(a), sin(a)) * px;
+        float d1 = texture2D(tD, uv + o).r, d2 = texture2D(tD, uv - o).r;
+        bool s1 = d1 > .99999, s2 = d2 > .99999;
+        if(skyC != s1 || skyC != s2){ e = 1.; continue; }
+        if(skyC) continue;
+        float z1 = lin(d1), z2 = lin(d2);
+        float kz = 1. + zc / 16.;
+        e = max(e, smoothstep(.006 * kz, .02 * kz, abs(z1 + z2 - 2. * zc) / zc));
+        vec3 n1 = texture2D(tN, uv + o).xyz * 2. - 1., n2 = texture2D(tN, uv - o).xyz * 2. - 1.;
+        e = max(e, smoothstep(.24, .48, 1. - min(dot(nc, n1), dot(nc, n2))));
+        vec3 a1 = texture2D(tA, uv + o).rgb, a2 = texture2D(tA, uv - o).rgb;
+        float dcol = max(length(a1 - ac), length(a2 - ac));
+        ecol = max(ecol, smoothstep(.08, .13, dcol) * cdens);
+      }
+      return e;
+    }
+
+    vec3 skyAt(vec3 dir){
+      float e = dir.y;
+      vec3 hor = vec3(.12, .16, .31), low = vec3(.07, .11, .24), mid = vec3(.035, .055, .14), zen = vec3(.012, .018, .055);
+      vec3 c = mix(hor, low, smoothstep(-.01, .05, e));
+      c = mix(c, mid, smoothstep(.05, .18, e));
+      c = mix(c, zen, smoothstep(.18, .55, e));
+      vec2 q = dir.xz / (max(e, 0.) + .14);
+      float n = fbm(q * 1.3 + vec2(2.4, 6.1));
+      float band = smoothstep(.01, .08, e) * (1. - smoothstep(.38, .7, e));
+      float cl = smoothstep(.46, .56, n) * band;
+      vec3 ccol = mix(vec3(.20, .27, .44), vec3(.08, .11, .22), smoothstep(.48, .66, n));
+      c = mix(c, ccol, cl * .8);
+      vec2 sg = dir.xy * 180. + vec2(dir.z * 40., 0.);
+      vec2 si = floor(sg), sf = fract(sg) - .5;
+      float sr = step(.988, hash(si)) * (1. - smoothstep(.05, .24, length(sf)));
+      c += sr * smoothstep(.14, .42, e) * (1. - cl) * vec3(.65, .78, .98);
+      return c;
+    }
+
+    void main(){
+      float d = texture2D(tD, vUv).r;
+      bool isSky = d > .99999;
+      float zl = lin(d);
+      float w = mix(1.85, 1.25, smoothstep(8., 45., zl)) * (res.x / 2880.);
+      vec4 wp0 = invVP * vec4(vUv * 2. - 1., d * 2. - 1., 1.); wp0 /= wp0.w;
+      float foot = length(fwidth(wp0.xyz));
+      float cdens = 1. - smoothstep(.022, .055, foot);
+      float e = edgeAt(vUv, w, cdens);
+
+      vec3 c = texture2D(tC, vUv).rgb;
+      if(isSky){
+        vec4 fp = invVP * vec4(vUv * 2. - 1., 1., 1.); fp /= fp.w;
+        c = skyAt(normalize(fp.xyz - camPos));
+      }
+
+      float lit = texture2D(tS, vUv).r;
+      vec3 nUp = vec3(0.);
+      if(!isSky){
+        vec3 nC = texture2D(tN, vUv).xyz * 2. - 1.;
+        float graze = smoothstep(.16, .38, abs(nC.z));
+        vec3 nw = normalize(camRot * nC), an = abs(nw);
+        nUp = nw;
+        float thr = an.y > .7 ? .35 : .60;
+        float sh = (1. - smoothstep(thr - .05, thr + .05, lit)) * graze;
+        c *= mix(vec3(1.), vec3(.62, .67, .86), sh);
+
+        vec2 q = an.y > .7 ? wp0.xz : (an.x > an.z ? wp0.zy : wp0.xy);
+        float hv = (q.x + q.y) * 10.5;
+        float fw = fwidth(hv);
+        float st = 1. - smoothstep(0., fw * 1.5 + .08, abs(fract(hv) - .5) - .32);
+        float castOnly = smoothstep(.12, .22, dot(nw, sunDir));
+        float hatchOn = sh * castOnly * (1. - smoothstep(.12, .22, fw));
+        c = mix(c, c * vec3(.62, .66, .84), st * hatchOn * .66);
+      }
+
+      if(!isSky && nUp.y > .96 && wp0.y < 19.5){
+        vec3 P = wp0.xyz, V = normalize(P - camPos), Rd = reflect(V, vec3(0., 1., 0.));
+        float isWater = P.y < .35 ? 1. : 0.;
+        float pud = mix(smoothstep(.38, .58, fbm(P.xz * .32 + 5.2)), 1., isWater);
+        float wet = mix(.10 + pud * .14, .88, isWater);
+        float fres = .24 + .76 * pow(1. - max(dot(-V, vec3(0., 1., 0.)), 0.), 3.);
+        vec3 refl = skyAt(Rd) * .68;
+        float stp = .22 + length(P - camPos) * .014;
+        vec3 Q = P + Rd * .05;
+        for(int i = 0; i < 48; i++){
+          Q += Rd * stp; stp *= 1.07;
+          vec4 sp = VP * vec4(Q, 1.); sp /= sp.w;
+          vec2 su = sp.xy * .5 + .5;
+          if(su.x < 0. || su.x > 1. || su.y < 0. || su.y > 1. || sp.z > 1.) break;
+          float sz = lin(texture2D(tD, su).r), qz = lin(sp.z * .5 + .5);
+          if(qz > sz && qz - sz < stp * 3.2){
+            vec2 rip = isWater > .5 ? vec2((noise(P.xz * vec2(1.8, 5.5) + vec2(tl * 6.28318 * 2., 0.)) - .5) * .008, 0.) : vec2(0.);
+            vec2 px1 = 1.5 / res;
+            vec3 hitc = (texture2D(tC, su + rip + vec2(px1.x, 0.)).rgb + texture2D(tC, su + rip - vec2(px1.x, 0.)).rgb
+                       + texture2D(tC, su + rip + vec2(0., px1.y)).rgb + texture2D(tC, su + rip - vec2(0., px1.y)).rgb) * .25;
+            float edge = smoothstep(0., .08, su.x) * smoothstep(1., .92, su.x) * smoothstep(1., .9, su.y) * (1. - float(i) / 56.);
+            refl = mix(refl, hitc, edge); break;
+          }
+        }
+        c = mix(c * (1. - .26 * wet), refl, clamp(wet * fres, 0., .65));
+      }
+
+      if(!isSky){
+        float dScene = length(wp0.xz - vec2(0., -18.));
+        c = mix(c, vec3(.09, .12, .22), smoothstep(32., 88., dScene) * .36);
+      }
+
+      float colW = isSky ? 0. : (nUp.y > .7 ? .36 : 1.);
+      e = max(smoothstep(.35, .65, e), smoothstep(.35, .65, ecol) * colW);
+      c = mix(c, ink, e * (isSky ? 1. : .9));
+
+      vec3 gsum = vec3(0.);
+      for(int k = 0; k < 16; k++){
+        float a = float(k) * 2.39996, r = (5. + float(k) * 2.2) * (res.x / 2880.);
+        vec3 sc = texture2D(tC, vUv + vec2(cos(a), sin(a)) * r / res).rgb;
+        gsum += max(sc - .85, 0.) * (1. - float(k) / 20.);
+      }
+      c = clamp(c + gsum * .13, 0., 1.);
+
+      if(dbg > .5) c = clamp(texture2D(tC, vUv).rgb, 0., 1.);
+      if(dbg > 1.5) c = vec3(texture2D(tS, vUv).r);
+      if(dbg > 2.5) c = texture2D(tA, vUv).rgb;
+      if(dbg > 3.5) c = vec3(1. - e);
+
+      c *= mix(1., .82, smoothstep(.56, 1.1, length((vUv - .5) * vec2(1.6, 1.))));
+      float lum = dot(c, vec3(.2126, .7152, .0722));
+      c = max(mix(vec3(lum), c, 1.18), 0.);
+      c = c * c * (3. - 2. * c) * .35 + c * .65;
+      gl_FragColor = vec4(toSRGB(clamp(c, 0., 1.)), 1.);
+    }`
+});
+
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), post); quad.frustumCulled = false;
+const postScene = new THREE.Scene(); postScene.add(quad);
+const postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+function draw(target = null) {
+  const bg = scene.background;
+  R.setRenderTarget(colorRT); R.render(scene, cam);
+  const nVis = NOINK.map((o) => o.visible);
+  NOINK.forEach((o) => { o.visible = false; });
+  scene.background = null; scene.overrideMaterial = normalMat;
+  R.setRenderTarget(nrmRT); R.setClearColor(0x000000, 0); R.clear(); R.render(scene, cam);
+  GLOW.forEach((o) => { o.visible = false; });
+  scene.overrideMaterial = null; sun.visible = false;
+  R.setRenderTarget(albRT); R.setClearColor(0x000000, 1); R.clear(); R.render(scene, cam);
+  sun.visible = true;
+  const si = sun.intensity; sun.intensity = 2 * Math.PI;
+  scene.overrideMaterial = shadowMat; amb.visible = false;
+  R.setRenderTarget(shdRT); R.setClearColor(0x000000, 1); R.clear(); R.render(scene, cam);
+  sun.intensity = si; amb.visible = true; scene.overrideMaterial = null; scene.background = bg;
+  GLOW.forEach((o) => { o.visible = true; });
+  NOINK.forEach((o, i) => { o.visible = nVis[i]; });
+
+  post.uniforms.near.value = cam.near; post.uniforms.far.value = cam.far;
+  post.uniforms.camPos.value.copy(cam.position);
+  post.uniforms.VP.value.copy(cam.projectionMatrix).multiply(cam.matrixWorldInverse);
+  post.uniforms.sunDir.value.copy(sun.position).sub(sun.target.position).normalize();
+  post.uniforms.invVP.value.copy(cam.matrixWorld).multiply(cam.projectionMatrixInverse);
+  post.uniforms.camRot.value.setFromMatrix4(cam.matrixWorld);
+  R.setRenderTarget(target); R.render(postScene, postCam);
+}
+
+window.__info = () => { let meshes = 0; scene.traverse((o) => { if (o.isMesh) meshes++; }); return { meshes, calls: R.info.render.calls, tris: R.info.render.triangles }; };
+window.dbg = (v) => { post.uniforms.dbg.value = v; };
+
+const PROBE = [];
+for (const x of [-14, -6, 0, 6, 14]) for (const y of [2, 10, 20]) for (const z of [12, 0, -20, -44]) PROBE.push(new THREE.Vector3(x, y, z));
+window.probe = (ms) => {
+  ms = ((ms % LOOP) + LOOP) % LOOP;
+  place(shotAt(ms), ms); cam.updateMatrixWorld();
+  return PROBE.map((v) => { const q = v.clone().project(cam); return [q.x * 960, q.y * 540, q.z]; });
+};
+
+TICK.push((ms) => { post.uniforms.tl.value = (ms % ANIM_PERIOD) / ANIM_PERIOD; });
+window.render = (ms) => {
+  ms = ((ms % LOOP) + LOOP) % LOOP;
+  TICK.forEach((f) => f(ms));
+  place(shotAt(ms), ms);
+  draw();
+};
+window.render(0);
+
+{
+  scene.updateMatrixWorld(true);
+  const keep = new Set([...GLOW, ...NOINK, ...PARADE_SCATTER.map((p) => p.mesh), ...LANTERNS_SCATTER.map((l) => l.mesh), ...WISPS_SCATTER.map((w) => w.mesh)]);
+  const groups = new Map(), drop = [];
+  const pinned = (o) => { for (let q = o; q; q = q.parent) if (keep.has(q) || q.userData.noMerge) return true; return false; };
+  scene.traverse((o) => {
+    if (!o.isMesh || o.isInstancedMesh || Array.isArray(o.material) || pinned(o) || !o.geometry.attributes.uv || !o.geometry.attributes.normal) return;
+    const k = o.material.uuid + (o.castShadow ? "s" : "") + (o.receiveShadow ? "r" : "");
+    if (!groups.has(k)) groups.set(k, { m: o.material, cs: o.castShadow, rs: o.receiveShadow, gs: [] });
+    let g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
+    for (const a of Object.keys(g.attributes)) if (!["position", "normal", "uv"].includes(a)) g.deleteAttribute(a);
+    g.morphAttributes = {}; g.applyMatrix4(o.matrixWorld); g.clearGroups();
+    groups.get(k).gs.push(g); drop.push(o);
+  });
+  drop.forEach((o) => o.parent.remove(o));
+  for (const { m, cs, rs, gs } of groups.values()) {
+    const mg = mergeGeometries(gs, false); if (!mg) continue;
+    const mm = new THREE.Mesh(mg, m); mm.castShadow = cs; mm.receiveShadow = rs; mm.frustumCulled = false; scene.add(mm);
+  }
+}
+
+const frameRT = new THREE.WebGLRenderTarget(PW, PH, { type: THREE.HalfFloatType });
+const accRT = new THREE.WebGLRenderTarget(PW, PH, { type: THREE.FloatType });
+const quadOf = (frag, uniforms, extra = {}) => {
+  const m = new THREE.ShaderMaterial({ uniforms, vertexShader: "varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }", fragmentShader: frag, depthTest: false, depthWrite: false, ...extra });
+  const q = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), m); q.frustumCulled = false;
+  const sc = new THREE.Scene(); sc.add(q); return [sc, m];
+};
+const [accScene, accMat] = quadOf("uniform sampler2D t; uniform float w; varying vec2 vUv; void main(){ gl_FragColor = vec4(texture2D(t, vUv).rgb * w, 1.); }", { t: { value: frameRT.texture }, w: { value: 1 } }, { transparent: true, blending: THREE.AdditiveBlending });
+const [outScene] = quadOf("uniform sampler2D t; varying vec2 vUv; void main(){ gl_FragColor = vec4(texture2D(t, vUv).rgb, 1.); }", { t: { value: accRT.texture } });
+
+window.renderMany = (list) => {
+  R.setRenderTarget(accRT); R.setClearColor(0x000000, 1); R.clear();
+  accMat.uniforms.w.value = 1 / list.length;
+  for (const [ms, jx, jy] of list) {
+    window.setJitter(jx, jy);
+    const t = ((ms % LOOP) + LOOP) % LOOP;
+    TICK.forEach((f) => f(t)); place(shotAt(t), t); draw(frameRT);
+    const ac = R.autoClear; R.autoClear = false; R.setRenderTarget(accRT); R.render(accScene, postCam); R.autoClear = ac;
+  }
+  R.setRenderTarget(null); R.render(outScene, postCam); window.setJitter(0, 0);
+};
+
+window.READY = document.fonts ? document.fonts.ready : Promise.resolve();
+
+if (!navigator.webdriver) {
+  document.documentElement.style.cssText = "height:100%;background:#060914;";
+  document.body.style.cssText = "min-height:100%;margin:0;padding:8px 0 14px;box-sizing:border-box;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#060914;font-family:'Microsoft YaHei',sans-serif;color:#E8D39B;";
+  const frameEl = document.getElementById("frame");
+
+  const bar = document.createElement("div");
+  bar.style.cssText = "margin-top:10px;padding:10px 16px;background:rgba(14,20,38,0.92);border:1px solid #C89538;border-radius:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;max-width:94vw;z-index:99;";
+  bar.innerHTML = `<a href="../../" style="background:#1B243C;color:#FFE184;border:1px solid #C89538;padding:6px 12px;border-radius:6px;text-decoration:none;font-weight:700;font-size:13px;">← 返回作品墙</a>
+    <audio id="bgm" src="./fengdu_audio.mp3" loop preload="auto"></audio>
+    <button id="playBtn" style="background:#8A241E;color:#FFE184;border:1px solid #C89538;padding:6px 14px;border-radius:6px;cursor:pointer;font-weight:700;">▶ 播放 / 同步配乐</button>
+    <input id="scrub" type="range" min="0" max="${LOOP}" step="20" value="0" style="width:240px;max-width:60vw;accent-color:#C89538;cursor:pointer;">
+    <span id="timeTxt" style="min-width:84px;font-variant-numeric:tabular-nums;font-size:13px;">0.00 / 80.00s</span>`;
+  const marks = [
+    ["全景起幅", 800], ["孟婆迎亲", 9800], ["哼哈祠", 16800], ["巴人鬼王", 23600],
+    ["鬼门彼岸花", 31600], ["高空揭秘", 38600], ["天子殿审", 45600], ["阴天子近景", 51000],
+    ["望乡台", 57400], ["地狱全览", 66400], ["牌坊仰视", 75200]
+  ];
+  const bgm = bar.querySelector("#bgm"), btn = bar.querySelector("#playBtn"), scrub = bar.querySelector("#scrub"), txt = bar.querySelector("#timeTxt");
+  let playing = false, curMs = 0, rafId = 0, lastPerf = 0;
+  const seekBgm = (sec) => { try { if (bgm.readyState >= 1) bgm.currentTime = sec; } catch {} };
+  const syncUI = () => { scrub.value = Math.round(curMs); txt.textContent = `${(curMs / 1000).toFixed(2)} / 80.00s`; };
+  marks.forEach(([lbl, ms]) => {
+    const b = document.createElement("button");
+    b.textContent = lbl;
+    b.style.cssText = "background:#1B243C;color:#E8D39B;border:1px solid #48567A;padding:4px 9px;border-radius:5px;cursor:pointer;font-size:12px;";
+    b.onclick = () => { curMs = ms; lastPerf = performance.now(); seekBgm(ms / 1000); window.render(curMs); syncUI(); };
+    bar.appendChild(b);
+  });
+  document.body.appendChild(bar);
+
+  const fit = () => {
+    const barH = (bar.offsetHeight || 88) + 28;
+    const sc = Math.min((innerWidth - 20) / 1920, Math.max(160, innerHeight - barH) / 1080, 1);
+    frameEl.style.transform = `scale(${sc})`;
+    frameEl.style.transformOrigin = "top center";
+    frameEl.style.marginBottom = `${-1080 * (1 - sc)}px`;
+  };
+  addEventListener("resize", fit); fit(); requestAnimationFrame(fit);
+
+  window.__playerState = () => ({ playing, curMs });
+  const step = (now) => {
+    if (!playing) return;
+    const dt = lastPerf ? Math.min(100, Math.max(0, now - lastPerf)) : 0;
+    lastPerf = now;
+    if (!bgm.paused && bgm.readyState >= 2 && Number.isFinite(bgm.currentTime)) {
+      curMs = (bgm.currentTime * 1000) % LOOP;
+    } else {
+      curMs = (curMs + dt) % LOOP;
+    }
+    window.render(curMs); syncUI();
+    rafId = requestAnimationFrame(step);
+  };
+  btn.onclick = async () => {
+    playing = !playing;
+    if (playing) {
+      lastPerf = performance.now();
+      seekBgm(curMs / 1000);
+      await bgm.play().catch(() => {});
+      btn.textContent = "❚❚ 暂停";
+      rafId = requestAnimationFrame(step);
+    } else {
+      bgm.pause(); cancelAnimationFrame(rafId); btn.textContent = "▶ 播放 / 同步配乐";
+    }
+  };
+  scrub.oninput = () => { curMs = +scrub.value; lastPerf = performance.now(); if (!bgm.paused) seekBgm(curMs / 1000); window.render(curMs); syncUI(); };
+}
+</script>

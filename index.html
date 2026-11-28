@@ -835,7 +835,7 @@ var _hmt = _hmt || [];
     </div>
 
     <div class="stamp">
-      <b id="stampWorkCount">11 件作品</b>
+      <b id="stampWorkCount">12 件作品</b>
       全部实机可玩<br>全站 0 元
     </div>
 
@@ -846,8 +846,8 @@ var _hmt = _hmt || [];
         <a class="btn btn-g" href="#cinema">去放映厅看片 ▶</a>
       </div>
       <div class="stats">
-        <div class="stat"><b><span class="count" id="statWorkCount" data-n="10">10</span></b><span>件可交互作品</span></div>
-        <div class="stat"><b><span class="count" id="statVideoCount" data-n="6">6</span></b><span>部 AI 科普短片</span></div>
+        <div class="stat"><b><span class="count" id="statWorkCount" data-n="12">12</span></b><span>件可交互作品</span></div>
+        <div class="stat"><b><span class="count" id="statVideoCount" data-n="7">7</span></b><span>部 AI 科普短片</span></div>
         <div class="stat"><b><span class="count" data-n="0">0</span> 元</b><span>全站免费打开</span></div>
       </div>
     </div>
@@ -876,7 +876,7 @@ var _hmt = _hmt || [];
     </div>
     <p class="sec-desc">每一件作品都可以直接在浏览器里打开互动。点击任意一行或按钮，即可直接进入作品或观看讲解视频。</p>
     <div class="tabs">
-      <button class="tab act" data-f="all" id="tabAllCount">全部作品 (8)</button>
+      <button class="tab act" data-f="all" id="tabAllCount">全部作品 (12)</button>
     </div>
     <div class="editorial-list" id="workGrid"></div>
   </section>
@@ -890,7 +890,7 @@ var _hmt = _hmt || [];
       </div>
       <span class="sub-label">AI SCIENCE SHORTS · 共 7 部科普短片</span>
     </div>
-    <p class="sec-desc">全部由代码和 AI 一起做出来的科普小片，一共六部。点开就能直接在网页里看，不用下载。</p>
+    <p class="sec-desc">全部由代码和 AI 一起做出来的科普小片，一共七部。点开就能直接在网页里看，不用下载。</p>
     <div class="vgrid" id="videoGrid"></div>
   </section>
 
@@ -954,6 +954,16 @@ var _hmt = _hmt || [];
 
 <script>
 const WORKS = [
+  {
+    slug: "fengdu-ghost-city", name: "丰都鬼城 · 幽都夜游", cat: "3D / PERSPECTIVE ILLUSION", status: "live", badge: "已发布", bcls: "b-live", vlabel: "80秒 1080P60 完整循环片",
+    desc: "80 秒无缝循环的重庆丰都鬼城 3D 视错觉夜游：从超长焦平面画炸开立体山城，含喷火鬼王、自开鬼门关、天子殿审案与九洞十八层地狱。",
+    long: "以重庆丰都名山风景区为蓝本制作的 3D 视错觉无缝循环作品：开场 400m 超长焦将奈何桥、鬼国神宫牌坊、阴司街吊脚楼、天子殿与十八层地狱压成一张高密度民俗版画，随后通过平滑 C² 弧线运镜依次游览——孟婆盛汤与鬼新娘迎亲、哼哈祠吹风、石雕鬼王张嘴喷火、牛头马面守关开鬼门、天子殿孽镜高悬审案、望乡台显影故乡，最后顺着山崖滑览九洞十八层地狱并无缝衔接回起点。配乐为纯中国民乐（唢呐、洞箫、二胡、古筝、琵琶与中式打击乐），可在网页内同步播放、拖动时间轴或点击 11 个地标直达。",
+    feats: [
+      "超长焦平面→立体纵深视错觉 + 9 段 C² 弧线平滑运镜，80 秒首尾无缝循环",
+      "11 处丰都地标全配镜头触发专属交互：鬼王喷火、鬼门自开、九洞十八层地狱各层独立机关",
+      "纯中国民乐原声配乐（唢呐 / 二胡 / 洞箫 / 古筝 / 琵琶），支持网页内同步播放与地标跳转"
+    ]
+  },
   {
     slug: "sakura-isle", name: "樱花树下", cat: "3D / WEBGL DIORAMA", status: "live", badge: "已发布", bcls: "b-live", vlabel: "1080P 宣传片",
     desc: "黄昏火烧云下的垂枝樱花岛：抓地盘根、簇生草坪、倒角木长椅与随浪起伏的花瓣海，五个时段、三种天气，可 360° 转着看。",
@@ -1157,7 +1167,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModals(
 const LINES_MODE0 = [
   "乖～摸摸小白龙的羊毛毡小脑袋！",
   "小白龙：呜哇，摸头好舒服呀～✦",
-  "新作品《樱花树下》就在第一行，快去逛逛！"
+  "新作品《丰都鬼城》就在第一行，快去逛逛！"
 ];
 const LINES_MODE1 = [
   "墨镜一戴！给你的到来点个大大的赞 👍",
