@@ -903,11 +903,11 @@ var _hmt = _hmt || [];
       </div>
       <span class="sub-label">CATEGORIZED REPOS · 按主题分类归档</span>
     </div>
-    <p class="sec-desc">我的公开代码仓库已按主题分类整理，点击下方分类标签可筛选查看，新仓库也会自动归类同步。</p>
+    <p class="sec-desc">我的公开代码仓库已按主题分类整理，这里只展示我精选的项目，点击下方分类标签可筛选查看。</p>
     <div class="tabs" id="repoTabs">
-      <button class="tab act" data-rcat="all">全部公开仓库</button>
-      <button class="tab" data-rcat="3d">🏙️ 3D 场景与网站模板 (4)</button>
-      <button class="tab" data-rcat="tool">💼 秋招求职与旅行工具 (2)</button>
+      <button class="tab act" data-rcat="all">全部精选仓库</button>
+      <button class="tab" data-rcat="3d">🏙️ 3D 场景与网站模板 (6)</button>
+      <button class="tab" data-rcat="tool">💼 求职与实用工具 (5)</button>
     </div>
     <div class="repos" id="repoGrid">
       <a class="repo" data-rcat="3d" href="https://github.com/shiwoxiaobailong0828-maker/sakura-isle" target="_blank" rel="noopener" style="text-decoration:none;color:inherit"><div style="margin-bottom:8px"><span class="tag-pill">3D微缩世界</span></div><div class="rn">sakura-isle</div><p>樱花树下 · 3D 微缩公园樱花岛（抓地盘根、簇生草坪、波浪花海与程序化日式筝曲 BGM）</p><div class="lang"><i style="background:#e34c26"></i>HTML</div></a>
@@ -1181,13 +1181,13 @@ const words = ["3D 羊毛毡双人互动", "实机截图画册", "三渲二微�
 const seq = words.map(w => `<span>✦ <b>${w}</b></span>`).join('');
 document.getElementById('mq').innerHTML = seq + seq;
 
-/* GitHub 仓库实时同步与自动分类归档 */
+/* GitHub 仓库同步（白名单制：只展示选定的仓库，名单外的一律不上墙） */
 (async () => {
   try {
     const r = await fetch('https://api.github.com/users/shiwoxiaobailong0828-maker/repos?per_page=100&sort=updated');
     if (!r.ok) return;
-    const ignored = new Set(['-', 'shiwoxiaobailong0828-maker', 'qiuzhiwangzhan', 'autumn-recruit', 'shuibao-xiaozhi', 'xinglv-xiaozhi', 'tansuo-xiaozhi', 'tiheng-xiaozhi', 'xingye-xiaozhi']);
-    const repos = (await r.json()).filter(x => !ignored.has(x.name));
+    const selected = new Set(['ChromeSwitch', 'pic2line', 'TRAE-qiuzhao-cockpit', 'linxun', 'sakura-isle', 'glass-diorama', 'rainy-night-konbini-diorama', 'editorial-felt-portfolio-template', 'shiwoxiaobailong0828-maker.github.io', 'yiyeqiuzhao-', 'guiyang-travel-guide']);
+    const repos = (await r.json()).filter(x => selected.has(x.name));
     if (!repos.length) return;
     const LC = { JavaScript: '#f1e05a', HTML: '#e34c26', Python: '#3572A5', TypeScript: '#3178c6', CSS: '#563d7c', Vue: '#41b883' };
     const classify = (x) => {
