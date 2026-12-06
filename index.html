@@ -840,7 +840,7 @@ var _hmt = _hmt || [];
     </div>
 
     <div class="hero-bottom">
-      <p class="hero-sub">一条爱折腾的小白龙。这里收录了我做的 AI 智能体、科普短视频，和能握在手里 360° 转着看的 3D 微缩世界——点开就能玩，点开就能看。</p>
+      <p class="hero-sub">一条爱折腾的小白龙。这里收录了我做的科普短视频，和能握在手里 360° 转着看的 3D 微缩世界——点开就能玩，点开就能看。</p>
       <div class="cta">
         <a class="btn btn-p" href="#works">逛逛作品画册 ↓</a>
         <a class="btn btn-g" href="#cinema">去放映厅看片 ▶</a>
@@ -1177,7 +1177,7 @@ setInterval(() => {
 }, 12000);
 
 /* 跑马灯 */
-const words = ["3D 羊毛毡双人互动", "实机截图画册", "AI 智能体家族", "三渲二微缩世界", "科普短视频", "点开就能玩", "是我小白龙"];
+const words = ["3D 羊毛毡双人互动", "实机截图画册", "三渲二微缩世界", "科普短视频", "点开就能玩", "是我小白龙"];
 const seq = words.map(w => `<span>✦ <b>${w}</b></span>`).join('');
 document.getElementById('mq').innerHTML = seq + seq;
 
@@ -1186,7 +1186,7 @@ document.getElementById('mq').innerHTML = seq + seq;
   try {
     const r = await fetch('https://api.github.com/users/shiwoxiaobailong0828-maker/repos?per_page=100&sort=updated');
     if (!r.ok) return;
-    const ignored = new Set(['-', 'shiwoxiaobailong0828-maker', 'qiuzhiwangzhan', 'autumn-recruit']);
+    const ignored = new Set(['-', 'shiwoxiaobailong0828-maker', 'qiuzhiwangzhan', 'autumn-recruit', 'shuibao-xiaozhi', 'xinglv-xiaozhi', 'tansuo-xiaozhi', 'tiheng-xiaozhi', 'xingye-xiaozhi']);
     const repos = (await r.json()).filter(x => !ignored.has(x.name));
     if (!repos.length) return;
     const LC = { JavaScript: '#f1e05a', HTML: '#e34c26', Python: '#3572A5', TypeScript: '#3178c6', CSS: '#563d7c', Vue: '#41b883' };
