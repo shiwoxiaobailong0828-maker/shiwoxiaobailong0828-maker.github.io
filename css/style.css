@@ -1,0 +1,1029 @@
+/* ==========================================================================
+   是我小白龙 · 高定画廊级浮空微缩群岛 UI 样式表
+   设计原则：建筑级克制、微磨砂细边框 (Hairline Glass)、大留白、昼夜自适应、零卡通噪点
+   ========================================================================== */
+
+:root,
+[data-theme="day"] {
+  --bg-canvas: #efe6d8;
+  --text-primary: #1a1c22;
+  --text-secondary: #484f5c;
+  --text-muted: #767d8a;
+  --glass-bg: rgba(253, 251, 247, 0.82);
+  --glass-bg-strong: rgba(253, 251, 247, 0.92);
+  --glass-hover: rgba(255, 255, 255, 0.96);
+  --glass-border: rgba(26, 28, 34, 0.11);
+  --glass-highlight: rgba(255, 255, 255, 0.9);
+  --card-surface: rgba(255, 255, 255, 0.68);
+  --card-surface-hover: rgba(255, 255, 255, 0.95);
+  --shadow-soft: 0 16px 42px rgba(32, 26, 18, 0.09), 0 2px 10px rgba(32, 26, 18, 0.04);
+  --shadow-modal: 0 32px 90px rgba(15, 20, 30, 0.24);
+  --accent: #c84b31;
+  --accent-soft: rgba(200, 75, 49, 0.12);
+  --btn-pri-bg: #1a1c22;
+  --btn-pri-fg: #faf9f6;
+  --btn-pri-hover: #2f3440;
+  --overlay-mask: rgba(18, 21, 28, 0.44);
+  --marker-bg: rgba(254, 252, 248, 0.88);
+  --marker-fg: #181a20;
+}
+
+[data-theme="night"] {
+  --bg-canvas: #0b1324;
+  --text-primary: #f2f5fb;
+  --text-secondary: #aeb8cc;
+  --text-muted: #7d89a0;
+  --glass-bg: rgba(14, 21, 37, 0.76);
+  --glass-bg-strong: rgba(13, 19, 34, 0.9);
+  --glass-hover: rgba(24, 34, 56, 0.92);
+  --glass-border: rgba(255, 255, 255, 0.14);
+  --glass-highlight: rgba(255, 255, 255, 0.09);
+  --card-surface: rgba(22, 31, 50, 0.64);
+  --card-surface-hover: rgba(31, 43, 68, 0.88);
+  --shadow-soft: 0 20px 56px rgba(0, 0, 0, 0.5), 0 2px 10px rgba(0, 0, 0, 0.28);
+  --shadow-modal: 0 36px 100px rgba(0, 0, 0, 0.72);
+  --accent: #e8b872;
+  --accent-soft: rgba(232, 184, 114, 0.16);
+  --btn-pri-bg: #f2f5fb;
+  --btn-pri-fg: #0d1320;
+  --btn-pri-hover: #ffffff;
+  --overlay-mask: rgba(4, 8, 16, 0.7);
+  --marker-bg: rgba(13, 20, 35, 0.84);
+  --marker-fg: #f2f5fb;
+}
+
+*,
+*::before,
+*::after {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  transition: background-color 0.7s ease, color 0.4s ease;
+}
+
+button,
+a {
+  font-family: inherit;
+  color: inherit;
+  text-decoration: none;
+}
+
+/* 3D 画布层 */
+#viewport {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+}
+
+#viewport canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: none;
+}
+
+/* 空间岛屿悬浮极简地标锚点 */
+#markers {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.island-marker {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -100%);
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 13px 6px 10px;
+  border-radius: 999px;
+  background: var(--marker-bg);
+  color: var(--marker-fg);
+  border: 1px solid var(--glass-border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.1), inset 0 1px 0 var(--glass-highlight);
+  backdrop-filter: blur(14px) saturate(1.3);
+  -webkit-backdrop-filter: blur(14px) saturate(1.3);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  transition: opacity 0.35s ease, background-color 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
+  will-change: transform, opacity;
+}
+
+.island-marker::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -14px;
+  width: 1px;
+  height: 13px;
+  background: linear-gradient(to bottom, var(--glass-border), transparent);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.island-marker .m-no {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.island-marker .m-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.75;
+  transition: transform 0.25s ease, opacity 0.25s ease;
+}
+
+.island-marker .m-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+}
+
+.island-marker:hover,
+.island-marker.active {
+  background: var(--glass-hover);
+  border-color: var(--accent);
+}
+
+.island-marker:hover .m-dot,
+.island-marker.active .m-dot {
+  opacity: 1;
+  transform: scale(1.35);
+}
+
+/* 顶部极简画廊导航栏 */
+.topbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 20;
+  padding: 24px 34px;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  pointer-events: none;
+}
+
+.brand {
+  pointer-events: auto;
+  cursor: pointer;
+  user-select: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.brand-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.brand-mark {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.brand-title {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.brand-sep {
+  color: var(--text-muted);
+  font-weight: 300;
+}
+
+.brand-zh {
+  font-size: 14.5px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+}
+
+.brand-sub {
+  padding-left: 17px;
+  font-size: 11.5px;
+  letter-spacing: 0.08em;
+  color: var(--text-secondary);
+}
+
+.top-actions {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.glass-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 15px;
+  border-radius: 999px;
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-soft), inset 0 1px 0 var(--glass-highlight);
+  backdrop-filter: blur(20px) saturate(1.35);
+  -webkit-backdrop-filter: blur(20px) saturate(1.35);
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background-color 0.22s ease, border-color 0.22s ease, transform 0.2s ease;
+}
+
+.glass-pill:hover {
+  background: var(--glass-hover);
+  transform: translateY(-1px);
+}
+
+.glass-pill.is-on {
+  border-color: var(--accent);
+}
+
+.glass-pill svg {
+  width: 14px;
+  height: 14px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.pill-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+}
+
+/* 左下角安静的场景状态微提示 */
+.ambient-caption {
+  position: fixed;
+  left: 34px;
+  bottom: 92px;
+  z-index: 15;
+  pointer-events: none;
+  max-width: 320px;
+  transition: opacity 0.4s ease, transform 0.4s ease;
+}
+
+.ambient-caption .ac-kicker {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  color: var(--text-muted);
+  text-transform: uppercase;
+}
+
+.ambient-caption .ac-line {
+  margin-top: 6px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--text-secondary);
+}
+
+/* 底部极简胶囊航点导览条 */
+.dock-wrap {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 20;
+  max-width: calc(100vw - 32px);
+}
+
+.dock {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 999px;
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-soft), inset 0 1px 0 var(--glass-highlight);
+  backdrop-filter: blur(22px) saturate(1.4);
+  -webkit-backdrop-filter: blur(22px) saturate(1.4);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.dock::-webkit-scrollbar {
+  display: none;
+}
+
+.dock-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.22s ease;
+}
+
+.dock-btn .d-no {
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.65;
+}
+
+.dock-btn:hover {
+  color: var(--text-primary);
+  background: var(--card-surface);
+}
+
+.dock-btn.active {
+  color: var(--btn-pri-fg);
+  background: var(--btn-pri-bg);
+}
+
+.dock-btn.active .d-no {
+  opacity: 0.8;
+}
+
+.dock-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--glass-border);
+  margin: 0 3px;
+  flex-shrink: 0;
+}
+
+/* 右侧画廊展签面板（登岛详情卡） */
+.placard {
+  position: fixed;
+  top: 84px;
+  right: 34px;
+  bottom: 92px;
+  width: 410px;
+  max-width: calc(100vw - 48px);
+  z-index: 22;
+  display: flex;
+  flex-direction: column;
+  border-radius: 20px;
+  background: var(--glass-bg-strong);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-soft), inset 0 1px 0 var(--glass-highlight);
+  backdrop-filter: blur(26px) saturate(1.45);
+  -webkit-backdrop-filter: blur(26px) saturate(1.45);
+  overflow: hidden;
+  opacity: 0;
+  transform: translateX(26px) scale(0.985);
+  pointer-events: none;
+  transition: opacity 0.36s cubic-bezier(0.22, 1, 0.36, 1), transform 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.placard.open {
+  opacity: 1;
+  transform: translateX(0) scale(1);
+  pointer-events: auto;
+}
+
+.placard-head {
+  padding: 22px 24px 16px;
+  border-bottom: 1px solid var(--glass-border);
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.p-eyebrow {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+}
+
+.p-title {
+  margin-top: 5px;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.icon-close {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid var(--glass-border);
+  background: var(--card-surface);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.2s ease;
+}
+
+.icon-close:hover {
+  color: var(--text-primary);
+  background: var(--card-surface-hover);
+}
+
+.placard-body {
+  padding: 20px 24px 24px;
+  overflow-y: auto;
+  flex: 1;
+  scrollbar-width: thin;
+}
+
+.p-cover {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--glass-border);
+  background: #141923 center top / cover no-repeat;
+  margin-bottom: 18px;
+  position: relative;
+}
+
+.p-badge {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 3px 10px;
+  border-radius: 999px;
+  margin-bottom: 12px;
+}
+
+.p-desc {
+  font-size: 13.5px;
+  line-height: 1.75;
+  color: var(--text-secondary);
+}
+
+.p-feats {
+  list-style: none;
+  margin-top: 16px;
+  padding-top: 15px;
+  border-top: 1px solid var(--glass-border);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.p-feats li {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-primary);
+  padding-left: 14px;
+  position: relative;
+}
+
+.p-feats li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 8px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.p-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  margin-top: 22px;
+}
+
+.btn-pri,
+.btn-sec {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 38px;
+  padding: 0 18px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.btn-pri {
+  background: var(--btn-pri-bg);
+  color: var(--btn-pri-fg);
+  border: 1px solid transparent;
+  flex: 1;
+}
+
+.btn-pri:hover {
+  background: var(--btn-pri-hover);
+  transform: translateY(-1px);
+}
+
+.btn-sec {
+  background: var(--card-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--glass-border);
+}
+
+.btn-sec:hover {
+  background: var(--card-surface-hover);
+}
+
+/* 聚落岛（工坊 / 影院 / 灯塔）内部紧凑画廊条目 */
+.cluster-intro {
+  font-size: 13px;
+  line-height: 1.68;
+  color: var(--text-secondary);
+  margin-bottom: 16px;
+}
+
+.cluster-list {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.cluster-card {
+  display: flex;
+  gap: 13px;
+  padding: 11px;
+  border-radius: 13px;
+  background: var(--card-surface);
+  border: 1px solid var(--glass-border);
+  cursor: pointer;
+  transition: background-color 0.2s ease, transform 0.2s ease, border-color 0.2s ease;
+}
+
+.cluster-card:hover {
+  background: var(--card-surface-hover);
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+
+.cc-thumb {
+  width: 88px;
+  height: 62px;
+  border-radius: 8px;
+  background: #161c28 center / cover no-repeat;
+  flex-shrink: 0;
+  border: 1px solid var(--glass-border);
+  position: relative;
+}
+
+.cc-dur {
+  position: absolute;
+  right: 5px;
+  bottom: 4px;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(10, 14, 22, 0.78);
+  color: #fff;
+}
+
+.cc-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.cc-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.cc-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cc-tag {
+  font-size: 10px;
+  color: var(--text-muted);
+  letter-spacing: 0.05em;
+  flex-shrink: 0;
+}
+
+.cc-desc {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* 通用模态遮罩（作品总览抽屉 / 关于 / 站内沉浸试玩窗） */
+.drawer-backdrop,
+.stage-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: var(--overlay-mask);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.3s ease;
+}
+
+.drawer-backdrop.open,
+.stage-backdrop.open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* 全部作品总览画廊抽屉 */
+.index-drawer {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  bottom: 16px;
+  width: min(880px, calc(100vw - 32px));
+  z-index: 45;
+  border-radius: 22px;
+  background: var(--glass-bg-strong);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-modal);
+  backdrop-filter: blur(28px) saturate(1.4);
+  -webkit-backdrop-filter: blur(28px) saturate(1.4);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  opacity: 0;
+  transform: translateX(36px);
+  pointer-events: none;
+  transition: opacity 0.34s cubic-bezier(0.22, 1, 0.36, 1), transform 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.index-drawer.open {
+  opacity: 1;
+  transform: translateX(0);
+  pointer-events: auto;
+}
+
+.drawer-header {
+  padding: 24px 30px 18px;
+  border-bottom: 1px solid var(--glass-border);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+}
+
+.drawer-tabs {
+  display: flex;
+  gap: 6px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+
+.d-tab {
+  height: 30px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: transparent;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.d-tab.active,
+.d-tab:hover {
+  background: var(--btn-pri-bg);
+  color: var(--btn-pri-fg);
+  border-color: transparent;
+}
+
+.drawer-content {
+  padding: 24px 30px 32px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.catalog-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
+  gap: 16px;
+}
+
+.cat-card {
+  border-radius: 14px;
+  background: var(--card-surface);
+  border: 1px solid var(--glass-border);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  cursor: pointer;
+  transition: transform 0.22s ease, border-color 0.22s ease, background-color 0.22s ease;
+}
+
+.cat-card:hover {
+  transform: translateY(-3px);
+  border-color: var(--accent);
+  background: var(--card-surface-hover);
+}
+
+.cat-shot {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  background: #141a26 center top / cover no-repeat;
+  border-bottom: 1px solid var(--glass-border);
+  position: relative;
+}
+
+.cat-body {
+  padding: 14px 16px 16px;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.cat-kicker {
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  color: var(--text-muted);
+  text-transform: uppercase;
+}
+
+.cat-title {
+  margin-top: 4px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.cat-desc {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.58;
+  color: var(--text-secondary);
+  flex: 1;
+}
+
+.cat-foot {
+  margin-top: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.5px;
+  color: var(--accent);
+  font-weight: 500;
+}
+
+/* 关于创作者极简名片弹窗 */
+.about-card {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -48%) scale(0.97);
+  width: min(500px, calc(100vw - 32px));
+  z-index: 46;
+  border-radius: 22px;
+  padding: 30px 32px;
+  background: var(--glass-bg-strong);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-modal);
+  backdrop-filter: blur(28px) saturate(1.4);
+  -webkit-backdrop-filter: blur(28px) saturate(1.4);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.28s ease, transform 0.28s ease;
+}
+
+.about-card.open {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
+  pointer-events: auto;
+}
+
+.about-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin: 22px 0;
+}
+
+.a-stat {
+  padding: 14px;
+  border-radius: 13px;
+  background: var(--card-surface);
+  border: 1px solid var(--glass-border);
+}
+
+.a-stat b {
+  display: block;
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.a-stat span {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+/* 站内沉浸试玩 / 放映舞台视窗 */
+.stage-modal {
+  position: fixed;
+  inset: 24px;
+  z-index: 50;
+  border-radius: 20px;
+  background: #0b0f17;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: var(--shadow-modal);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  opacity: 0;
+  transform: scale(0.975);
+  pointer-events: none;
+  transition: opacity 0.3s cubic-bezier(0.22, 1, 0.36, 1), transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.stage-modal.open {
+  opacity: 1;
+  transform: scale(1);
+  pointer-events: auto;
+}
+
+.stage-bar {
+  height: 50px;
+  padding: 0 18px;
+  background: rgba(14, 19, 30, 0.96);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  color: #eef1f7;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.stage-title-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.stage-title {
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stage-badge {
+  font-size: 10.5px;
+  color: #9aa3b5;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  white-space: nowrap;
+}
+
+.stage-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.stage-btn {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #eef1f7;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: background-color 0.2s ease;
+}
+
+.stage-btn:hover,
+.stage-btn.active {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.stage-viewport {
+  flex: 1;
+  position: relative;
+  background: #070a10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.stage-viewport iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+}
+
+.stage-viewport video {
+  max-width: 100%;
+  max-height: 100%;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  outline: none;
+}
+
+/* 移动端与窄屏优雅适配 */
+@media (max-width: 860px) {
+  .topbar {
+    padding: 16px 18px;
+  }
+  .brand-sub,
+  .ambient-caption {
+    display: none;
+  }
+  .glass-pill span.hide-sm {
+    display: none;
+  }
+  .glass-pill {
+    padding: 0 12px;
+    height: 34px;
+  }
+  .placard {
+    top: auto;
+    left: 12px;
+    right: 12px;
+    bottom: 76px;
+    width: auto;
+    max-width: none;
+    max-height: 62vh;
+    transform: translateY(24px);
+  }
+  .placard.open {
+    transform: translateY(0);
+  }
+  .dock-wrap {
+    bottom: 14px;
+    width: calc(100vw - 24px);
+  }
+  .stage-modal {
+    inset: 8px;
+    border-radius: 14px;
+  }
+}
