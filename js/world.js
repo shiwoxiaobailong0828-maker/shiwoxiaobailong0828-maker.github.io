@@ -60,10 +60,20 @@ class ArchipelagoWorld {
     this.onMarkersUpdate = onMarkersUpdate;
 
     this.isMobile = window.matchMedia("(max-width: 860px)").matches;
-    this.paused = false;
+    this.userPaused = false;
+    this.docHidden = typeof document !== "undefined" ? document.hidden : false;
+    this.paused = this.userPaused || this.docHidden;
     this.rafId = null;
     this.clock = new THREE.Clock();
     this.elapsed = 0;
+    this._frameCount = 0;
+    this._lastFrameMs = 0;
+    this._activeUntil = performance.now() + 3000;
+    this._pointerDirty = false;
+    this._tmpVecA = new THREE.Vector3();
+    this._tmpVecB = new THREE.Vector3();
+    this._tmpVecC = new THREE.Vector3();
+    this._tmpNightRouteCol = new THREE.Color(0xfff2d6);
 
     // 昼夜插值：0 = 白昼, 1 = 星夜
     this.themeTarget = 0;
@@ -104,7 +114,7 @@ class ArchipelagoWorld {
       this.camera.position.copy(OVERVIEW_POS);
     }
 
-    const dpr = Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.5 : 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.25 : 1.5);
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: "high-performance",
@@ -117,14 +127,22 @@ class ArchipelagoWorld {
     this.renderer.toneMappingExposure = 1.06;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.container.appendChild(this.renderer.domElement);
 
-    // 激活真正的自发光泛光后处理（threshold: 0.82, strength: 0.28 白昼 / 0.58 夜晚, radius: 0.5）
+    // 星夜模式按需启用自发光泛光后处理（白昼直接走原生 MSAA 渲染，省去 13 轮全屏离屏 FBO 开销）
+    const composerDpr = Math.min(dpr, 1.15);
     this.composer = new EffectComposer(this.renderer);
-    this.composer.setPixelRatio(dpr);
+    this.composer.setPixelRatio(composerDpr);
     this.composer.setSize(w, h);
     this.renderPass = new RenderPass(this.scene, this.camera);
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.28, 0.5, 0.82);
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(Math.max(1, Math.round(w * 0.75)), Math.max(1, Math.round(h * 0.75))),
+      0.0,
+      0.5,
+      1.08
+    );
     this.outputPass = new OutputPass();
     this.composer.addPass(this.renderPass);
     this.composer.addPass(this.bloomPass);
@@ -145,6 +163,10 @@ class ArchipelagoWorld {
     // 用户手动拖拽或滚轮时立即接管相机，中断自动推镜不抢控制权
     this.controls.addEventListener("start", () => {
       this.flight = null;
+      this._markActive(2600);
+    });
+    this.controls.addEventListener("change", () => {
+      this._markActive(1800);
     });
   }
 
@@ -157,7 +179,7 @@ class ArchipelagoWorld {
     this.dirLight = new THREE.DirectionalLight(0xffe8c2, 2.85);
     this.dirLight.position.set(21, 23, 16);
     this.dirLight.castShadow = true;
-    const mapSize = this.isMobile ? 1024 : 2048;
+    const mapSize = 1024;
     this.dirLight.shadow.mapSize.set(mapSize, mapSize);
     this.dirLight.shadow.camera.near = 6;
     this.dirLight.shadow.camera.far = 66;
@@ -223,6 +245,8 @@ class ArchipelagoWorld {
           vec3 col = mix(uBottomColor, uHorizonColor, smoothstep(0.05, 0.54, sy));
           col = mix(col, uTopColor, smoothstep(0.50, 0.98, sy));
           gl_FragColor = vec4(col, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
         }
       `
     });
@@ -584,7 +608,8 @@ class ArchipelagoWorld {
   }
 
   _addNightLight(parent, color, maxIntensity, distance, pos, dayIntensity = 0) {
-    const light = new THREE.PointLight(color, dayIntensity, distance, 1.7);
+    const light = new THREE.PointLight(color, 0, distance, 1.7);
+    light.visible = false;
     light.position.set(pos[0], pos[1], pos[2]);
     parent.add(light);
     this.nightLights.push({ light, dayIntensity, maxIntensity });
@@ -1438,13 +1463,13 @@ class ArchipelagoWorld {
     const bd = 2.86;
     const glassMat = new THREE.MeshPhysicalMaterial({
       color: 0xeaf6ff,
-      roughness: 0.04,
-      metalness: 0.04,
-      transmission: 0.84,
-      ior: 1.5,
-      reflectivity: 0.8,
+      roughness: 0.06,
+      metalness: 0.08,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.05,
+      reflectivity: 0.9,
       transparent: true,
-      opacity: 0.38,
+      opacity: 0.24,
       depthWrite: false
     });
     const glassBox = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), glassMat);
@@ -2411,6 +2436,12 @@ class ArchipelagoWorld {
   // 切换白昼 / 星夜目标状态
   setTheme(mode) {
     this.themeTarget = mode === "night" ? 1 : 0;
+    this._markActive(2400);
+  }
+
+  _markActive(durationMs = 2000) {
+    const until = performance.now() + durationMs;
+    if (until > this._activeUntil) this._activeUntil = until;
   }
 
   // 飞往指定岛屿特写机位（桌面端自动微偏构图，为右侧展签面板留出黄金呼吸感）
@@ -2451,6 +2482,7 @@ class ArchipelagoWorld {
   }
 
   _startFlight(toPos, toTarget, duration = 1.15) {
+    this._markActive(duration * 1000 + 1200);
     this.flight = {
       fromPos: this.camera.position.clone(),
       toPos,
@@ -2461,17 +2493,25 @@ class ArchipelagoWorld {
     };
   }
 
-  // 打开站内沉浸试玩窗时挂起群岛 WebGL 渲染，彻底释放显卡给子作品
+  // 打开站内沉浸试玩窗或切换后台标签页时挂起群岛 WebGL 渲染，彻底释放显卡
   setPaused(paused) {
-    if (this.paused === paused) return;
-    this.paused = paused;
-    if (paused) {
+    this.userPaused = Boolean(paused);
+    this._syncRunState();
+  }
+
+  _syncRunState() {
+    const shouldPause = this.userPaused || this.docHidden;
+    if (this.paused === shouldPause) return;
+    this.paused = shouldPause;
+    if (shouldPause) {
       if (this.rafId) {
         cancelAnimationFrame(this.rafId);
         this.rafId = null;
       }
     } else {
       this.clock.getDelta();
+      this._lastFrameMs = 0;
+      this._markActive(2200);
       this.start();
     }
   }
@@ -2486,22 +2526,28 @@ class ArchipelagoWorld {
     dom.addEventListener("pointerdown", (e) => {
       downX = e.clientX;
       downY = e.clientY;
+      this._markActive(2500);
     });
 
     dom.addEventListener("pointermove", (e) => {
+      this._markActive(1500);
+      if (e.buttons !== 0) return;
       const rect = dom.getBoundingClientRect();
       this.pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       this.pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-      this.raycaster.setFromCamera(this.pointer, this.camera);
-      const hits = this.raycaster.intersectObjects(this.pickables, false);
-      const hitId = hits.length ? hits[0].object.userData.islandId : null;
-      if (hitId !== this.hoveredId) {
-        this.hoveredId = hitId;
-        dom.style.cursor = hitId ? "pointer" : "grab";
-      }
+      this._pointerDirty = true;
     });
 
+    dom.addEventListener(
+      "wheel",
+      () => {
+        this._markActive(2000);
+      },
+      { passive: true }
+    );
+
     dom.addEventListener("pointerup", (e) => {
+      this._markActive(2000);
       const dist = Math.hypot(e.clientX - downX, e.clientY - downY);
       if (dist > 6) return; // 区分拖拽环视与点击登岛
       const rect = dom.getBoundingClientRect();
@@ -2515,21 +2561,30 @@ class ArchipelagoWorld {
       }
     });
 
+    this._onVisibilityChange = () => {
+      this.docHidden = document.hidden;
+      this._syncRunState();
+    };
+    document.addEventListener("visibilitychange", this._onVisibilityChange);
+
     this._onResize = () => {
+      this._markActive(2000);
       const w = this.container.clientWidth || window.innerWidth;
       const h = this.container.clientHeight || window.innerHeight;
-      const dpr = Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.5 : 2);
+      const dpr = Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.25 : 1.5);
+      const composerDpr = Math.min(dpr, 1.15);
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
       this.renderer.setPixelRatio(dpr);
       this.renderer.setSize(w, h);
       if (this.composer) {
-        this.composer.setPixelRatio(dpr);
+        this.composer.setPixelRatio(composerDpr);
         this.composer.setSize(w, h);
       }
       if (this.bloomPass) {
-        this.bloomPass.resolution.set(w, h);
+        this.bloomPass.resolution.set(Math.max(1, Math.round(w * 0.75)), Math.max(1, Math.round(h * 0.75)));
       }
+      this.renderer.shadowMap.needsUpdate = true;
     };
     window.addEventListener("resize", this._onResize);
   }
@@ -2549,11 +2604,11 @@ class ArchipelagoWorld {
     this.skyUniforms.uBottomColor.value.copy(sc.dayBottom).lerp(sc.nightBottom, m);
     this.fog.color.copy(sc.dayFog).lerp(sc.nightFog, m);
 
-    // 色调映射曝光与激活的 Soft Bloom 泛光强度/阈值插值（白昼阈值 1.08 仅让高自发光灯芯/橱窗泛光，杜绝天空与云面发白发雾！）
+    // 色调映射曝光与星夜按需 Soft Bloom 泛光平滑插值（白昼 m=0 直接跳过 Composer 走原生 MSAA）
     this.renderer.toneMappingExposure = THREE.MathUtils.lerp(1.04, 1.0, m);
     if (this.bloomPass) {
       this.bloomPass.threshold = THREE.MathUtils.lerp(1.08, 0.82, m);
-      this.bloomPass.strength = THREE.MathUtils.lerp(0.28, 0.58, m);
+      this.bloomPass.strength = THREE.MathUtils.lerp(0.0, 0.58, m);
     }
 
     // 高对比三点光照插值（白昼强暖阳 + 克制半球光，拉出清晰立体阴影）
@@ -2578,9 +2633,13 @@ class ArchipelagoWorld {
     this.moteMat.size = THREE.MathUtils.lerp(0.22, 0.3, m);
     this.starMat.opacity = m * 0.85;
 
-    // 建筑夜景与白昼常驻点光源平滑过渡
+    // 建筑夜景光源按需激活（白昼关闭 PointLight，消除全场景逐像素 8 盏 PBR 点光源循环开销）
+    const showNightLights = m > 0.01;
     for (const nl of this.nightLights) {
-      nl.light.intensity = THREE.MathUtils.lerp(nl.dayIntensity || 0, nl.maxIntensity, m);
+      nl.light.visible = showNightLights;
+      if (showNightLights) {
+        nl.light.intensity = nl.maxIntensity * m;
+      }
     }
     for (const ne of this.nightEmissives) {
       ne.material.emissiveIntensity = THREE.MathUtils.lerp(ne.dayIntensity, ne.nightIntensity, m);
@@ -2591,39 +2650,72 @@ class ArchipelagoWorld {
     if (!this.onMarkersUpdate) return;
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
-    const proj = new THREE.Vector3();
-    const list = [];
+    const proj = this._tmpVecA;
+    if (!this._projectedList) this._projectedList = [];
+    const list = this._projectedList;
+    let idx = 0;
 
     this.islandEntries.forEach((entry, id) => {
       proj.copy(entry.root.position);
       proj.y += entry.labelHeight;
       proj.project(this.camera);
       const visible = proj.z < 1 && proj.x > -1.08 && proj.x < 1.08 && proj.y > -1.08 && proj.y < 1.08;
-      list.push({
-        id,
-        x: (proj.x * 0.5 + 0.5) * w,
-        y: (-proj.y * 0.5 + 0.5) * h,
-        visible
-      });
+      let slot = list[idx];
+      if (!slot) {
+        slot = { id, x: 0, y: 0, visible: false };
+        list[idx] = slot;
+      }
+      slot.id = id;
+      slot.x = (proj.x * 0.5 + 0.5) * w;
+      slot.y = (-proj.y * 0.5 + 0.5) * h;
+      slot.visible = visible;
+      idx++;
     });
+    list.length = idx;
 
     this.onMarkersUpdate(list);
   }
 
   start() {
-    if (this.rafId) return;
-    const tick = () => {
+    if (this.rafId || this.paused) return;
+    const tick = (now) => {
       if (this.paused) return;
       this.rafId = requestAnimationFrame(tick);
 
-      const dt = Math.min(this.clock.getDelta(), 0.05);
+      // 智能帧率限制：交互/推镜/昼夜过渡期上限 60fps（拒绝 144Hz/240Hz 空跑满载），静置呼吸期自动降至 30fps
+      const isBusy =
+        now < this._activeUntil ||
+        this.flight !== null ||
+        Math.abs(this.themeTarget - this.themeMix) > 0.002;
+      const minInterval = isBusy ? 13.5 : 32.0;
+      if (this._lastFrameMs && now - this._lastFrameMs < minInterval) {
+        return;
+      }
+      this._lastFrameMs = now;
+      this._frameCount++;
+
+      const dt = Math.min(this.clock.getDelta(), 0.06);
       this.elapsed += dt;
       const t = this.elapsed;
 
+      // 鼠标拾取降频至每渲染帧最多 1 次，避免高回报率鼠标每毫秒同步射线检测
+      if (this._pointerDirty) {
+        this._pointerDirty = false;
+        this.raycaster.setFromCamera(this.pointer, this.camera);
+        const hits = this.raycaster.intersectObjects(this.pickables, false);
+        const hitId = hits.length ? hits[0].object.userData.islandId : null;
+        if (hitId !== this.hoveredId) {
+          this.hoveredId = hitId;
+          this.renderer.domElement.style.cursor = hitId ? "pointer" : "grab";
+        }
+      }
+
       // 岛屿静谧呼吸悬浮 + Hover/选中平滑上浮、聚焦光环与连接航线提亮反馈
+      let hoverAnimating = false;
       this.islandEntries.forEach((entry, id) => {
         const isFocus = id === this.hoveredId || id === this.activeIslandId;
         const targetHover = isFocus ? 1 : 0;
+        if (Math.abs(targetHover - entry.hoverMix) > 0.004) hoverAnimating = true;
         entry.hoverMix += (targetHover - entry.hoverMix) * Math.min(1, dt * 7.5);
 
         const breath = Math.sin(t * 0.68 + entry.phase) * 0.1;
@@ -2636,7 +2728,7 @@ class ArchipelagoWorld {
           entry.haloGroup.scale.set(hs, 1, hs);
         }
         if (entry.routeMat) {
-          entry.routeMat.color.setHex(0xd6b07c).lerp(new THREE.Color(0xfff2d6), this.themeMix);
+          entry.routeMat.color.setHex(0xd6b07c).lerp(this._tmpNightRouteCol, this.themeMix);
           const baseOp = THREE.MathUtils.lerp(0.62, 0.52, this.themeMix);
           const hiOp = 0.98;
           entry.routeMat.opacity = THREE.MathUtils.lerp(baseOp, hiOp, entry.hoverMix);
@@ -2669,9 +2761,9 @@ class ArchipelagoWorld {
       if (this.airship) {
         const as = this.airship;
         const u = (t * as.speed) % 1;
-        const pNow = new THREE.Vector3();
-        const pLook = new THREE.Vector3();
-        const pHist = new THREE.Vector3();
+        const pNow = this._tmpVecA;
+        const pLook = this._tmpVecB;
+        const pHist = this._tmpVecC;
         as.curve.getPointAt(u, pNow);
         as.curve.getPointAt((u + 0.008) % 1, pLook);
         as.mesh.position.copy(pNow);
@@ -2712,7 +2804,14 @@ class ArchipelagoWorld {
 
       this._updateThemeLighting(dt);
       this.controls.update();
-      if (this.composer) {
+
+      // 主太阳方位固定，岛屿阴影仅做微幅呼吸，降频刷新阴影贴图省去 85%+ 阴影几何绘制
+      const shadowStep = hoverAnimating ? 3 : 8;
+      if (this._frameCount % shadowStep === 0) {
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+
+      if (this.composer && this.themeMix > 0.005) {
         this.composer.render();
       } else {
         this.renderer.render(this.scene, this.camera);
@@ -2726,6 +2825,7 @@ class ArchipelagoWorld {
   dispose() {
     this.setPaused(true);
     if (this._onResize) window.removeEventListener("resize", this._onResize);
+    if (this._onVisibilityChange) document.removeEventListener("visibilitychange", this._onVisibilityChange);
     if (this.controls) this.controls.dispose();
     this.scene.traverse((obj) => {
       if (obj.geometry) obj.geometry.dispose();

@@ -100,6 +100,7 @@ function buildNavigationUI() {
 buildNavigationUI();
 
 // 2. 启动 Three.js 建筑级浮空群岛引擎
+const markerStateMap = new Map();
 const world = new ArchipelagoWorld({
   container: viewportEl,
   islands,
@@ -108,14 +109,35 @@ const world = new ArchipelagoWorld({
     for (const item of projected) {
       const el = markerDomMap.get(item.id);
       if (!el) continue;
+      let st = markerStateMap.get(item.id);
+      if (!st) {
+        st = { x: -9999, y: -9999, op: "", pe: "" };
+        markerStateMap.set(item.id, st);
+      }
       if (!item.visible) {
-        el.style.opacity = "0";
-        el.style.pointerEvents = "none";
+        if (st.op !== "0") {
+          st.op = "0";
+          el.style.opacity = "0";
+        }
+        if (st.pe !== "none") {
+          st.pe = "none";
+          el.style.pointerEvents = "none";
+        }
       } else {
-        el.style.opacity = currentIslandId && currentIslandId !== item.id ? "0.52" : "1";
-        el.style.pointerEvents = "auto";
-        el.style.left = `${item.x.toFixed(1)}px`;
-        el.style.top = `${item.y.toFixed(1)}px`;
+        const nextOp = currentIslandId && currentIslandId !== item.id ? "0.52" : "1";
+        if (st.op !== nextOp) {
+          st.op = nextOp;
+          el.style.opacity = nextOp;
+        }
+        if (st.pe !== "auto") {
+          st.pe = "auto";
+          el.style.pointerEvents = "auto";
+        }
+        if (Math.abs(item.x - st.x) > 0.2 || Math.abs(item.y - st.y) > 0.2) {
+          st.x = item.x;
+          st.y = item.y;
+          el.style.transform = `translate3d(${item.x.toFixed(1)}px, ${item.y.toFixed(1)}px, 0) translate(-50%, -100%)`;
+        }
       }
     }
   }
